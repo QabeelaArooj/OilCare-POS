@@ -1,0 +1,12 @@
+
+{
+  "name": "OilCare POS",
+  "short_name": "OilCare",
+  "description": "Oil Change Business Management System",
+  "start_url": "/",
+  "scope": "/",
+  "display": "standalone",
+  "orientation": "any",
+  "background_color": "#ffffff",
+  "theme_color": "#0f172a"
+}

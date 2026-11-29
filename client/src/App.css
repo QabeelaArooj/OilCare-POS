@@ -17,66 +17,75 @@
 @media(max-width:1050px){.sidebar{width:220px}.page-content{padding:24px 20px}.topbar{padding:0 20px}.stats{grid-template-columns:repeat(2,minmax(0,1fr))}.dashboard-grid{grid-template-columns:1fr}}
 @media(max-width:720px){.app-shell{display:block}.sidebar{width:100%;min-height:0;padding:13px;position:static}.brand{padding:0 4px 12px}.shop-chip{display:none}.nav-group{margin:5px 0}.nav-heading{padding:7px 5px}.nav-group{display:block}.nav-item{display:inline-flex;width:auto;margin:2px;padding:8px;font-size:10px}.sidebar-bottom{display:none}.topbar{height:55px;padding:0 14px}.today-label{display:none}.page-content{padding:20px 13px}.page-heading h1{font-size:20px}.stats{gap:9px}.stat-card{padding:13px;min-height:116px}.stat-value{font-size:17px}.billing-layout{grid-template-columns:1fr}.total-card{position:static}.form-grid{grid-template-columns:1fr}.welcome{align-items:flex-start;gap:10px}.welcome h2{font-size:17px}.welcome .btn{white-space:nowrap;padding:9px}.donut-area{justify-content:space-around}.panel,.form-panel{padding:13px}.page-tools{gap:10px;flex-wrap:wrap}footer{display:block;line-height:1.8}footer span{display:block}}
 @media print{.sidebar,.topbar,.btn,.search,footer{display:none!important}.main-area{width:100%}.page-content{padding:0}.panel,.form-panel{box-shadow:none;break-inside:avoid}}
-
-/* Dashboard refresh: colorful business summary cards and quick actions */
-.dashboard-stats{grid-template-columns:repeat(3,minmax(0,1fr));}
-.dashboard-stats .stat-card{border:0;overflow:hidden;box-shadow:0 7px 22px #1720330c;transition:transform .18s,box-shadow .18s;}
-.dashboard-stats .stat-card:hover{transform:translateY(-2px);box-shadow:0 10px 24px #17203316;}
-.dashboard-stats .stat-card:nth-child(1){background:linear-gradient(135deg,#eef5ff,#fff);border-left:4px solid #3477ed;}
-.dashboard-stats .stat-card:nth-child(2){background:linear-gradient(135deg,#f3efff,#fff);border-left:4px solid #8854cf;}
-.dashboard-stats .stat-card:nth-child(3){background:linear-gradient(135deg,#fff5e8,#fff);border-left:4px solid #e49a2c;}
-.dashboard-stats .stat-card:nth-child(4){background:linear-gradient(135deg,#eafaf3,#fff);border-left:4px solid #169b68;}
-.dashboard-stats .stat-card:nth-child(5){background:linear-gradient(135deg,#eaf9fc,#fff);border-left:4px solid #1598ad;}
-.dashboard-stats .stat-card:nth-child(6){background:linear-gradient(135deg,#fff0f4,#fff);border-left:4px solid #d95783;}
-.stat-icon.cyan{background:#dff7fb;color:#13899d}.stat-icon.pink{background:#ffe6ee;color:#ce4775}
-.dashboard-actions{display:flex;gap:10px;flex-wrap:wrap}.btn.sale-action{background:#e85b58;color:#fff}.btn.sale-action:hover{background:#cf4845}.btn.purchase-action{background:#2474d8;color:#fff}.btn.purchase-action:hover{background:#155eb8}
-.chart-empty-note{text-align:center;color:#9aa4b2;font-size:10px;margin:10px 0 0}
+/* Final dashboard: four summary cards matching the approved reference */
+.dashboard-stats{grid-template-columns:repeat(4,minmax(0,1fr));}
+.dashboard-stats .stat-card{min-height:135px;border:0;overflow:hidden;box-shadow:0 7px 20px #17203312;padding:17px 19px;}
+.dashboard-stats .stat-card:nth-child(1){background:linear-gradient(135deg,#2d6bd4,#347be9);}
+.dashboard-stats .stat-card:nth-child(2){background:linear-gradient(135deg,#df4655,#e95462);}
+.dashboard-stats .stat-card:nth-child(3){background:linear-gradient(135deg,#159fb1,#1caabb);}
+.dashboard-stats .stat-card:nth-child(4){background:linear-gradient(135deg,#1c9e68,#20ad76);}
+.dashboard-stats .stat-icon{background:rgba(255,255,255,.18)!important;color:#fff!important;}
+.dashboard-stats .stat-label,.dashboard-stats .stat-foot{color:rgba(255,255,255,.92);}
+.dashboard-stats .stat-value{color:#101827;font-size:22px;}
+.dashboard-stats .stat-card:hover{transform:translateY(-2px);box-shadow:0 10px 24px #17203320;}
+.dashboard-actions{display:flex;gap:9px;align-items:center;flex-wrap:wrap;}
+.dashboard-actions .btn{padding:8px 12px;font-size:10px;}
+.btn.sale-action{background:#e65359;color:#fff;}
+.btn.sale-action:hover{background:#cf4149;}
+.btn.purchase-action{background:#2874d8;color:#fff;}
+.btn.purchase-action:hover{background:#1b60bc;}
+.sales-breakdown-panel .donut-area{gap:18px;min-height:190px;}
+.sales-breakdown-panel .donut{background:#2d78ee;width:145px;height:145px;flex:0 0 145px;}
+.sales-breakdown-panel .donut:after{width:98px;height:98px;}
+.activity-legend{gap:14px;min-width:135px;}
+.activity-legend span{display:grid;grid-template-columns:10px 1fr;align-items:center;column-gap:7px;line-height:1.35;}
+.activity-legend span b{grid-column:2;color:#26344b;font-size:11px;margin-top:2px;}
+.activity-legend .dot{margin:0;}
+.dot.expense{background:#a78bfa;}
 @media(max-width:1050px){.dashboard-stats{grid-template-columns:repeat(2,minmax(0,1fr));}}
-@media(max-width:720px){.dashboard-stats{grid-template-columns:repeat(2,minmax(0,1fr));}.dashboard-actions{width:100%}.dashboard-actions .btn{flex:1}}
+@media(max-width:720px){.dashboard-stats{grid-template-columns:repeat(2,minmax(0,1fr));}.dashboard-actions{width:auto}.dashboard-actions .btn{flex:1}.sales-breakdown-panel .donut-area{flex-wrap:wrap}.activity-legend{width:100%;grid-template-columns:1fr 1fr;}}
+/* OilCare dashboard layout matching the business overview reference */
+.dashboard-actions .btn.primary{background:#159b69;color:#fff;}
+.dashboard-actions .btn.primary:hover{background:#117e56;}
+.dashboard-stats .stat-card:nth-child(1){background:linear-gradient(135deg,#7651c9,#9169e5);}
+.dashboard-stats .stat-card:nth-child(2){background:linear-gradient(135deg,#286bd1,#4388ef);}
+.dashboard-stats .stat-card:nth-child(3){background:linear-gradient(135deg,#159b72,#20b78b);}
+.dashboard-stats .stat-card:nth-child(4){background:linear-gradient(135deg,#d88922,#f0a83d);}
+.chart-empty-note{font-size:9px;color:#98a3b3;margin:10px 2px 0;}
+.dot.liability{background:#22b98a;}
+.activity-legend{gap:10px;}
+.activity-legend span{grid-template-columns:10px minmax(75px,1fr);}
+.activity-legend span b{font-size:10px;}
+@media(max-width:720px){.welcome{flex-direction:column;}.dashboard-actions{width:100%;}.dashboard-actions .btn{white-space:nowrap;}.activity-legend{grid-template-columns:1fr 1fr;}}
 
-
-/* Dashboard chart empty-state colours */
-.chart-bars.empty-chart .bar.empty-bar{
-  min-height:10px;
-  background:linear-gradient(180deg,#75a8ff 0%,#3477ed 100%);
-  opacity:.9;
-  box-shadow:0 3px 8px #3477ed25;
-}
-.chart-empty-note{
-  margin:12px 0 0;
-  text-align:center;
-  color:#8290a5;
-  font-size:11px;
-}
-.donut{
-  box-shadow:0 5px 18px #17203312;
-}
-.dot.draft{background:#a78bfa}
-.legend span{display:flex;align-items:center}
-
-
-/* Receivable / Payable chart legend */
-.balance-legend{gap:18px;min-width:175px}
-.balance-legend span{display:grid;grid-template-columns:10px 1fr;align-items:center;column-gap:7px;line-height:1.4}
-.balance-legend span b{grid-column:2;color:#26344b;font-size:11px;margin-top:2px}
-.balance-legend .dot{margin:0}
-.dot.pending{background:#f2b34f}
-
-
-/* Refined dashboard financial activity pie chart */
-.sales-breakdown-panel{background:linear-gradient(145deg,#ffffff 0%,#fbfcff 100%);border-color:#e8edf6}
-.sales-breakdown-panel .donut-area{gap:18px;justify-content:space-evenly;min-height:205px}
-.sales-breakdown-panel .donut{width:150px;height:150px;flex:0 0 150px}
-.sales-breakdown-panel .donut:after{width:102px;height:102px}
-.activity-legend{gap:15px;min-width:150px}
-.activity-legend span{display:grid;grid-template-columns:10px 1fr;align-items:center;column-gap:8px;line-height:1.35}
-.activity-legend span b{grid-column:2;color:#26344b;font-size:11px;margin-top:2px}
-.activity-legend .dot{margin:0}
-.dot.expense{background:#a78bfa}
-.dashboard-grid .panel{min-height:285px}
-.dashboard-stats .stat-card{transition:transform .18s,box-shadow .18s}
-.dashboard-stats .stat-card:hover{transform:translateY(-3px)}
-@media(max-width:720px){
-  .sales-breakdown-panel .donut-area{flex-wrap:wrap}
-  .activity-legend{width:100%;grid-template-columns:1fr 1fr}
-}
+/* Functional profile menus and account dialogs */
+.sidebar-bottom{position:relative}
+.sidebar-admin-info{min-width:0}
+.profile-trigger{border:0;cursor:pointer;flex:0 0 auto}
+.admin-avatar.profile-trigger{padding:0}
+.top-user-wrap{position:relative;display:flex;align-items:center}
+button.top-user{padding:0;border:0;cursor:pointer}
+.more{border:0;background:transparent;padding:7px 4px;font-size:17px;letter-spacing:2px;cursor:pointer;border-radius:6px}
+.more:hover{background:#243653;color:#fff}
+.profile-dropdown{position:absolute;z-index:1000;width:190px;background:#fff;border:1px solid #e5eaf2;border-radius:10px;padding:6px;box-shadow:0 12px 32px #101b3026}
+.sidebar-dropdown{right:0;bottom:56px}
+.top-dropdown{right:0;top:42px}
+.profile-dropdown button{display:block;width:100%;border:0;background:transparent;text-align:left;padding:10px 11px;border-radius:7px;color:#26344b;font-size:12px;font-weight:600;cursor:pointer}
+.profile-dropdown button:hover{background:#f0f5ff;color:#2866ce}
+.profile-dropdown .logout-option{color:#c74343}
+.profile-menu-divider{height:1px;background:#edf0f5;margin:5px 2px}
+.account-modal-backdrop{position:fixed;inset:0;z-index:2000;background:#10182780;display:flex;align-items:center;justify-content:center;padding:18px}
+.account-modal{position:relative;width:100%;max-width:410px;background:#fff;border-radius:15px;padding:28px;box-shadow:0 20px 60px #10182740}
+.account-modal h2{font-size:19px;margin:5px 0 7px;color:#172033}
+.profile-modal-subtitle{font-size:12px;color:#8390a3;margin:0 0 20px}
+.modal-close{position:absolute;right:13px;top:10px;border:0;background:transparent;color:#78869b;font-size:25px;cursor:pointer}
+.profile-modal-avatar{width:54px;height:54px;border-radius:50%;display:grid;place-items:center;background:#e5efff;color:#2866ce;font-size:21px;font-weight:800;margin:0 auto 13px}
+.account-modal:has(.profile-modal-avatar){text-align:center}
+.profile-detail-row{display:flex;justify-content:space-between;gap:12px;padding:12px 0;border-bottom:1px solid #edf0f5;text-align:left;font-size:12px}
+.profile-detail-row span{color:#8793a5}
+.profile-detail-row b{color:#26344b;text-align:right}
+.account-modal .btn{margin-top:18px}
+.pin-field{display:flex;flex-direction:column;gap:7px;margin:13px 0;font-size:11px;font-weight:700;color:#586579}
+.pin-field input{height:42px;border:1px solid #dce3ed;border-radius:8px;padding:0 12px;outline:none;font-size:14px;letter-spacing:3px}
+.pin-field input:focus{border-color:#3477ed;box-shadow:0 0 0 3px #3477ed18}
+@media(max-width:720px){.sidebar-dropdown{bottom:auto;top:42px;left:0;right:auto}.profile-dropdown{width:185px}}
