@@ -1,4 +1,3 @@
-
 const express = require("express");
 const router = express.Router();
 const pool = require("../db");
@@ -28,6 +27,84 @@ const getPaymentStatus = (paid, total) => {
   if (paid >= total) return "Paid";
   return "Partially Paid";
 };
+
+const nullIfEmpty = (val) => {
+  if (val === undefined || val === null) return null;
+  const s = String(val).trim();
+  return s ? s : null;
+};
+
+// =====================================
+// 0. BOOTSTRAP FETCH (RESTORE / HYDRATE)
+// =====================================
+
+router.get("/bootstrap", async (req, res) => {
+  try {
+    const [
+      customers,
+      products,
+      suppliers,
+      expenses,
+      vehicles,
+      purchases,
+      purchaseItems,
+      invoices,
+      invoiceItems,
+      payments,
+      supplierPayments,
+      users,
+      otherIncome,
+      loans,
+      loanInstallments,
+      notifications,
+      settings
+    ] = await Promise.all([
+      pool.query("SELECT * FROM customers ORDER BY id DESC"),
+      pool.query("SELECT * FROM products ORDER BY id DESC"),
+      pool.query("SELECT * FROM suppliers ORDER BY id DESC"),
+      pool.query("SELECT * FROM expenses ORDER BY id DESC"),
+      pool.query("SELECT * FROM vehicles ORDER BY id DESC"),
+      pool.query("SELECT * FROM purchases ORDER BY id DESC"),
+      pool.query("SELECT * FROM purchase_items ORDER BY id ASC"),
+      pool.query("SELECT * FROM invoices ORDER BY id DESC"),
+      pool.query("SELECT * FROM invoice_items ORDER BY id ASC"),
+      pool.query("SELECT * FROM payments ORDER BY id DESC"),
+      pool.query("SELECT * FROM supplier_payments ORDER BY id DESC"),
+      pool.query("SELECT id, client_id, name, email, role, status, is_active, permissions FROM users ORDER BY id ASC"),
+      pool.query("SELECT * FROM other_income ORDER BY income_date DESC, id DESC"),
+      pool.query("SELECT * FROM loans ORDER BY received_date DESC, id DESC"),
+      pool.query("SELECT * FROM loan_installments ORDER BY installment_number ASC, id ASC"),
+      pool.query("SELECT * FROM activity_notifications ORDER BY created_at DESC LIMIT 300"),
+      pool.query("SELECT * FROM business_settings ORDER BY id ASC LIMIT 1")
+    ]);
+
+    res.json({
+      success: true,
+      data: {
+        customers: customers.rows,
+        products: products.rows,
+        suppliers: suppliers.rows,
+        expenses: expenses.rows,
+        vehicles: vehicles.rows,
+        purchases: purchases.rows,
+        purchaseItems: purchaseItems.rows,
+        invoices: invoices.rows,
+        invoiceItems: invoiceItems.rows,
+        payments: payments.rows,
+        supplierPayments: supplierPayments.rows,
+        users: users.rows,
+        otherIncome: otherIncome.rows,
+        loans: loans.rows,
+        loanInstallments: loanInstallments.rows,
+        notifications: notifications.rows,
+        settings: settings.rows[0] || null
+      }
+    });
+  } catch (error) {
+    console.error("Bootstrap fetch error:", error.message);
+    res.status(500).json({ success: false, message: "Bootstrap failed", error: error.message });
+  }
+});
 
 // =====================================
 // 1. SYNC CUSTOMERS
@@ -62,18 +139,23 @@ router.post("/customers", async (req, res) => {
 
       await client.query(
         `INSERT INTO customers
-          (client_id, name, phone, address)
-         VALUES ($1, $2, $3, $4)
+          (client_id, name, phone, email, address, notes, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
          ON CONFLICT (client_id)
          DO UPDATE SET
            name = EXCLUDED.name,
            phone = EXCLUDED.phone,
-           address = EXCLUDED.address`,
+           email = EXCLUDED.email,
+           address = EXCLUDED.address,
+           notes = EXCLUDED.notes,
+           updated_at = CURRENT_TIMESTAMP`,
         [
           clientId,
           customer.name.trim(),
-          customer.phone || null,
-          customer.address || null
+          nullIfEmpty(customer.phone),
+          nullIfEmpty(customer.email),
+          nullIfEmpty(customer.address),
+          nullIfEmpty(customer.notes)
         ]
       );
 
@@ -87,7 +169,6 @@ router.post("/customers", async (req, res) => {
       message: "Customers synced successfully",
       count
     });
-
   } catch (error) {
     if (client) await client.query("ROLLBACK");
 
@@ -98,7 +179,6 @@ router.post("/customers", async (req, res) => {
       message: "Customer sync failed",
       error: error.message
     });
-
   } finally {
     if (client) client.release();
   }
@@ -121,7 +201,13 @@ router.post("/all", async (req, res) => {
       purchases = [],
       invoices = [],
       payments = [],
-      supplierPayments = []
+      supplierPayments = [],
+      users = [],
+      otherIncome = [],
+      loans = [],
+      loanInstallments = [],
+      notifications = [],
+      settings = null
     } = req.body;
 
     const collections = {
@@ -133,7 +219,12 @@ router.post("/all", async (req, res) => {
       purchases,
       invoices,
       payments,
-      supplierPayments
+      supplierPayments,
+      users,
+      otherIncome,
+      loans,
+      loanInstallments,
+      notifications
     };
 
     for (const [name, records] of Object.entries(collections)) {
@@ -158,11 +249,128 @@ router.post("/all", async (req, res) => {
       invoices: 0,
       invoice_items: 0,
       payments: 0,
-      supplier_payments: 0
+      supplier_payments: 0,
+      users: 0,
+      other_income: 0,
+      loans: 0,
+      loan_installments: 0,
+      notifications: 0,
+      settings: 0
     };
 
+    const syncedCustomerIds = new Map();
     const syncedInvoiceIds = new Map();
     const syncedPurchaseIds = new Map();
+    const syncedLoanIds = new Map();
+
+    // =====================================
+    // SETTINGS
+    // =====================================
+
+    if (settings && typeof settings === "object") {
+      const settingsId = String(settings.client_id || settings.id || "business-settings-main");
+      await client.query(
+        `INSERT INTO business_settings (
+          client_id, business_type, business_name, email, phone, address,
+          currency, logo_data, enabled_modules, optional_fields,
+          print_settings, sms_settings, setup_completed, updated_at
+        ) VALUES (
+          $1, $2, $3, $4, $5, $6,
+          $7, $8, $9::jsonb, $10::jsonb,
+          $11::jsonb, $12::jsonb, $13, CURRENT_TIMESTAMP
+        )
+        ON CONFLICT (client_id) DO UPDATE SET
+          business_type = EXCLUDED.business_type,
+          business_name = EXCLUDED.business_name,
+          email = EXCLUDED.email,
+          phone = EXCLUDED.phone,
+          address = EXCLUDED.address,
+          currency = EXCLUDED.currency,
+          logo_data = EXCLUDED.logo_data,
+          enabled_modules = EXCLUDED.enabled_modules,
+          optional_fields = EXCLUDED.optional_fields,
+          print_settings = EXCLUDED.print_settings,
+          sms_settings = EXCLUDED.sms_settings,
+          setup_completed = EXCLUDED.setup_completed,
+          updated_at = CURRENT_TIMESTAMP`,
+        [
+          settingsId,
+          settings.businessType || "Oil Change Business",
+          settings.businessName || "BizManager Store",
+          nullIfEmpty(settings.email),
+          nullIfEmpty(settings.phone),
+          nullIfEmpty(settings.address),
+          settings.currency || "PKR (Rs.)",
+          settings.logoData || null,
+          JSON.stringify(settings.enabledModules || {}),
+          JSON.stringify(settings.optionalFields || {}),
+          JSON.stringify(settings.printSettings || {}),
+          JSON.stringify(settings.smsSettings || {}),
+          Boolean(settings.setupCompleted)
+        ]
+      );
+      counts.settings = 1;
+    }
+
+    // =====================================
+    // USERS
+    // =====================================
+
+    for (const item of users) {
+      if (!item.name?.trim()) continue;
+      const clientId = getClientId(item);
+      if (!clientId) continue;
+
+      const emailVal = nullIfEmpty(item.email);
+      await client.query(
+        `INSERT INTO users
+          (client_id, name, email, role, status, is_active, pin, permissions, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, CURRENT_TIMESTAMP)
+         ON CONFLICT (client_id) WHERE client_id IS NOT NULL
+         DO UPDATE SET
+           name = EXCLUDED.name,
+           email = EXCLUDED.email,
+           role = EXCLUDED.role,
+           status = EXCLUDED.status,
+           is_active = EXCLUDED.is_active,
+           pin = EXCLUDED.pin,
+           permissions = EXCLUDED.permissions,
+           updated_at = CURRENT_TIMESTAMP`,
+        [
+          clientId,
+          item.name.trim(),
+          emailVal,
+          item.role || "User 1",
+          item.status || "Active",
+          (item.status || "Active") === "Active",
+          nullIfEmpty(item.pin),
+          JSON.stringify(item.permissions || {})
+        ]
+      ).catch(async (err) => {
+        // Fallback if unique email constraint collides across old seeded user
+        if (err.code === "23505" && emailVal) {
+          await client.query(
+            `UPDATE users SET client_id = $1, name = $2, role = $3, status = $4,
+              is_active = $5, pin = $6, permissions = $7::jsonb, updated_at = CURRENT_TIMESTAMP
+             WHERE email = $8`,
+            [
+              clientId,
+              item.name.trim(),
+              item.role || "User 1",
+              item.status || "Active",
+              (item.status || "Active") === "Active",
+              nullIfEmpty(item.pin),
+              JSON.stringify(item.permissions || {}),
+              emailVal
+            ]
+          );
+        } else {
+          throw err;
+        }
+      });
+
+      counts.users++;
+    }
 
     // =====================================
     // CUSTOMERS
@@ -172,28 +380,32 @@ router.post("/all", async (req, res) => {
       if (!item.name?.trim()) continue;
 
       const id = getClientId(item);
+      if (!id) throw new Error("Customer ID missing");
 
-      if (!id) {
-        throw new Error("Customer ID missing");
-      }
-
-      await client.query(
+      const resCust = await client.query(
         `INSERT INTO customers
-          (client_id, name, phone, address)
-         VALUES ($1, $2, $3, $4)
+          (client_id, name, phone, email, address, notes, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, CURRENT_TIMESTAMP)
          ON CONFLICT (client_id)
          DO UPDATE SET
            name = EXCLUDED.name,
            phone = EXCLUDED.phone,
-           address = EXCLUDED.address`,
+           email = EXCLUDED.email,
+           address = EXCLUDED.address,
+           notes = EXCLUDED.notes,
+           updated_at = CURRENT_TIMESTAMP
+         RETURNING id`,
         [
           id,
           item.name.trim(),
-          item.phone || null,
-          item.address || null
+          nullIfEmpty(item.phone),
+          nullIfEmpty(item.email),
+          nullIfEmpty(item.address),
+          nullIfEmpty(item.notes)
         ]
       );
 
+      syncedCustomerIds.set(id, resCust.rows[0].id);
       counts.customers++;
     }
 
@@ -205,16 +417,14 @@ router.post("/all", async (req, res) => {
       if (!item.name?.trim()) continue;
 
       const id = getClientId(item);
-
-      if (!id) {
-        throw new Error("Product ID missing");
-      }
+      if (!id) throw new Error("Product ID missing");
 
       await client.query(
         `INSERT INTO products
           (client_id, name, brand, category, sku,
-           purchase_price, sale_price, stock_quantity, minimum_stock)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
+           purchase_price, sale_price, stock_quantity, minimum_stock,
+           barcode, batch_number, mfg_date, expiry_date, warranty, serial_number, unit, extra_fields, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12::date, $13::date, $14, $15, $16, $17::jsonb, CURRENT_TIMESTAMP)
          ON CONFLICT (client_id) WHERE client_id IS NOT NULL
          DO UPDATE SET
            name = EXCLUDED.name,
@@ -224,17 +434,34 @@ router.post("/all", async (req, res) => {
            purchase_price = EXCLUDED.purchase_price,
            sale_price = EXCLUDED.sale_price,
            stock_quantity = EXCLUDED.stock_quantity,
-           minimum_stock = EXCLUDED.minimum_stock`,
+           minimum_stock = EXCLUDED.minimum_stock,
+           barcode = EXCLUDED.barcode,
+           batch_number = EXCLUDED.batch_number,
+           mfg_date = EXCLUDED.mfg_date,
+           expiry_date = EXCLUDED.expiry_date,
+           warranty = EXCLUDED.warranty,
+           serial_number = EXCLUDED.serial_number,
+           unit = EXCLUDED.unit,
+           extra_fields = EXCLUDED.extra_fields,
+           updated_at = CURRENT_TIMESTAMP`,
         [
           id,
           item.name.trim(),
-          item.brand || null,
-          item.category || null,
-          item.sku || null,
+          nullIfEmpty(item.brand),
+          nullIfEmpty(item.category),
+          nullIfEmpty(item.sku),
           validAmount(item.buy || 0, "product purchase price"),
           validAmount(item.sale || 0, "product sale price"),
-          validAmount(item.qty || 0, "product stock"),
-          validAmount(item.min || 0, "minimum stock")
+          Math.round(validAmount(item.qty || 0, "product stock")),
+          Math.round(validAmount(item.min || 0, "minimum stock")),
+          nullIfEmpty(item.barcode),
+          nullIfEmpty(item.batchNumber || item.batch_number),
+          nullIfEmpty(item.mfgDate || item.mfg_date),
+          nullIfEmpty(item.expiryDate || item.expiry_date),
+          nullIfEmpty(item.warranty),
+          nullIfEmpty(item.serialNumber || item.serial_number),
+          nullIfEmpty(item.unit),
+          JSON.stringify(item.extraFields || item.extra_fields || {})
         ]
       );
 
@@ -249,10 +476,7 @@ router.post("/all", async (req, res) => {
       if (!item.name?.trim()) continue;
 
       const id = getClientId(item);
-
-      if (!id) {
-        throw new Error("Supplier ID missing");
-      }
+      if (!id) throw new Error("Supplier ID missing");
 
       await client.query(
         `INSERT INTO suppliers
@@ -267,9 +491,9 @@ router.post("/all", async (req, res) => {
         [
           id,
           item.name.trim(),
-          item.company || null,
-          item.phone || null,
-          item.address || null
+          nullIfEmpty(item.company),
+          nullIfEmpty(item.phone),
+          nullIfEmpty(item.address)
         ]
       );
 
@@ -284,19 +508,16 @@ router.post("/all", async (req, res) => {
       if (!item.title?.trim()) continue;
 
       const id = getClientId(item);
-
-      if (!id) {
-        throw new Error("Expense ID missing");
-      }
+      if (!id) throw new Error("Expense ID missing");
 
       const amount = validAmount(item.amount, "expense amount");
 
       await client.query(
         `INSERT INTO expenses
           (client_id, title, category, amount, expense_date,
-           description, payment_method)
+           description, payment_method, created_by_id, created_by_name)
          VALUES ($1, $2, $3, $4,
-                 COALESCE($5::date, CURRENT_DATE), $6, $7)
+                 COALESCE($5::date, CURRENT_DATE), $6, $7, $8, $9)
          ON CONFLICT (client_id) WHERE client_id IS NOT NULL
          DO UPDATE SET
            title = EXCLUDED.title,
@@ -308,11 +529,13 @@ router.post("/all", async (req, res) => {
         [
           id,
           item.title.trim(),
-          item.category || null,
+          nullIfEmpty(item.category),
           amount,
-          item.date || null,
-          item.note || null,
-          item.method || "Cash"
+          nullIfEmpty(item.date),
+          nullIfEmpty(item.note),
+          item.method || item.payment_method || "Cash",
+          item.createdById ? String(item.createdById) : null,
+          nullIfEmpty(item.createdByName)
         ]
       );
 
@@ -324,51 +547,55 @@ router.post("/all", async (req, res) => {
     // =====================================
 
     for (const item of vehicles) {
-      if (!item.owner?.trim() || !item.reg?.trim()) continue;
+      const reg = String(item.reg || item.registration_number || "").trim();
+      const owner = String(item.owner || item.owner_name || "").trim();
+      if (!reg) continue;
 
       const id = getClientId(item);
+      if (!id) throw new Error("Vehicle ID missing");
 
-      if (!id) {
-        throw new Error("Vehicle ID missing");
-      }
+      const mileage = Math.max(0, Math.round(Number(item.mileage ?? item.current_mileage ?? 0) || 0));
+      const nextOilChange = Math.max(0, Math.round(Number(item.next ?? item.next_oil_change_at ?? 0) || 0));
 
-      const mileage = Number(item.mileage ?? 0);
-      const nextOilChange = Number(item.next ?? 0);
-
-      if (
-        !Number.isInteger(mileage) ||
-        mileage < 0 ||
-        !Number.isInteger(nextOilChange) ||
-        nextOilChange < 0
-      ) {
-        throw new Error("Invalid vehicle mileage");
-      }
-
-      const company = item.company?.trim() || null;
-      const model = item.model?.trim() || null;
+      const make = nullIfEmpty(item.make || item.company);
+      const model = nullIfEmpty(item.model);
+      const vType = nullIfEmpty(item.type || item.vehicle_type);
+      const customerClientId = nullIfEmpty(item.customerId || item.customer_client_id);
+      const dbCustomerId = customerClientId ? syncedCustomerIds.get(customerClientId) || null : null;
 
       await client.query(
         `INSERT INTO vehicles
-          (client_id, customer_id, vehicle_name,
-           registration_number, model, year,
-           owner_name, current_mileage, next_oil_change_at)
-         VALUES ($1, NULL, $2, $3, $4, NULL, $5, $6, $7)
+          (client_id, customer_id, customer_client_id, vehicle_name,
+           make, model, vehicle_type, registration_number,
+           owner_name, current_mileage, next_oil_change_at, notes, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, $11, $12, CURRENT_TIMESTAMP)
          ON CONFLICT (client_id) WHERE client_id IS NOT NULL
          DO UPDATE SET
+           customer_id = COALESCE(EXCLUDED.customer_id, vehicles.customer_id),
+           customer_client_id = COALESCE(EXCLUDED.customer_client_id, vehicles.customer_client_id),
            vehicle_name = EXCLUDED.vehicle_name,
-           registration_number = EXCLUDED.registration_number,
+           make = EXCLUDED.make,
            model = EXCLUDED.model,
+           vehicle_type = EXCLUDED.vehicle_type,
+           registration_number = EXCLUDED.registration_number,
            owner_name = EXCLUDED.owner_name,
            current_mileage = EXCLUDED.current_mileage,
-           next_oil_change_at = EXCLUDED.next_oil_change_at`,
+           next_oil_change_at = EXCLUDED.next_oil_change_at,
+           notes = EXCLUDED.notes,
+           updated_at = CURRENT_TIMESTAMP`,
         [
           id,
-          company || model || "Vehicle",
-          item.reg.trim(),
+          dbCustomerId,
+          customerClientId,
+          [make, model].filter(Boolean).join(" ") || reg || "Vehicle",
+          make,
           model,
-          item.owner.trim(),
+          vType,
+          reg,
+          owner || "Customer",
           mileage,
-          nextOilChange
+          nextOilChange,
+          nullIfEmpty(item.notes)
         ]
       );
 
@@ -380,103 +607,49 @@ router.post("/all", async (req, res) => {
     // =====================================
 
     for (const item of purchases) {
-      if (
-        typeof item.product !== "string" ||
-        !item.product.trim()
-      ) {
-        console.warn("Purchase skipped: Product name missing", item);
+      if (typeof item.product !== "string" || !item.product.trim()) {
         continue;
       }
 
       const purchaseId = getClientId(item);
-
-      if (!purchaseId) {
-        console.warn("Purchase skipped: ID missing", item);
-        continue;
-      }
+      if (!purchaseId) continue;
 
       const quantity = Number(item.qty);
       const cost = Number(item.cost);
 
-      if (!Number.isInteger(quantity) || quantity <= 0) {
-        console.warn("Purchase skipped: Invalid quantity", purchaseId);
-        continue;
-      }
-
-      if (!Number.isFinite(cost) || cost <= 0) {
-        console.warn("Purchase skipped: Invalid cost", purchaseId);
+      if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(cost) || cost < 0) {
         continue;
       }
 
       const total = quantity * cost;
-
-      // PRODUCT MATCHING
-
-      const productClientId = String(
-        item.product_client_id || ""
-      ).trim();
+      const productClientId = String(item.product_client_id || "").trim();
 
       let productResult;
-
       if (productClientId) {
         productResult = await client.query(
-          `SELECT id
-           FROM products
-           WHERE client_id = $1
-           LIMIT 2`,
+          `SELECT id FROM products WHERE client_id = $1 LIMIT 2`,
           [productClientId]
         );
       } else {
         productResult = await client.query(
-          `SELECT id
-           FROM products
-           WHERE LOWER(TRIM(name)) = LOWER(TRIM($1))
-           LIMIT 2`,
+          `SELECT id FROM products WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 2`,
           [item.product.trim()]
         );
       }
 
-      if (productResult.rows.length !== 1) {
-        console.warn("Purchase skipped: Product missing or duplicate", {
-          purchaseId,
-          product: item.product
-        });
-        continue;
-      }
-
+      if (productResult.rows.length !== 1) continue;
       const productId = productResult.rows[0].id;
 
-      // SUPPLIER MATCHING
-
       let supplierId = null;
-
-      if (
-        typeof item.supplier === "string" &&
-        item.supplier.trim() &&
-        item.supplier.trim() !== "-"
-      ) {
+      if (typeof item.supplier === "string" && item.supplier.trim() && item.supplier.trim() !== "-") {
         const supplierResult = await client.query(
-          `SELECT id
-           FROM suppliers
-           WHERE LOWER(TRIM(name)) = LOWER(TRIM($1))
-           LIMIT 2`,
+          `SELECT id FROM suppliers WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 2`,
           [item.supplier.trim()]
         );
-
-        if (supplierResult.rows.length !== 1) {
-          console.warn("Purchase skipped: Supplier missing or duplicate", {
-            purchaseId,
-            supplier: item.supplier
-          });
-          continue;
+        if (supplierResult.rows.length === 1) {
+          supplierId = supplierResult.rows[0].id;
         }
-
-        supplierId = supplierResult.rows[0].id;
       }
-
-      // PAYMENT DATA
-      // Old local purchases may not contain payment fields.
-      // Preserve their existing database payment values.
 
       const hasPaymentData =
         item.paid !== undefined ||
@@ -490,40 +663,24 @@ router.post("/all", async (req, res) => {
         item.paid ??
         item.paid_amount;
 
-      const initialPaid = hasPaymentData
-        ? Number(initialValue ?? 0)
-        : null;
-
-      const paidAmount = hasPaymentData
-        ? Number(item.paid ?? item.paid_amount ?? initialPaid ?? 0)
-        : null;
+      const initialPaid = hasPaymentData ? Number(initialValue ?? 0) : null;
+      const paidAmount = hasPaymentData ? Number(item.paid ?? item.paid_amount ?? initialPaid ?? 0) : null;
 
       if (
         hasPaymentData &&
-        (
-          !Number.isFinite(initialPaid) ||
-          !Number.isFinite(paidAmount) ||
-          initialPaid < 0 ||
-          paidAmount < initialPaid ||
-          paidAmount > total
-        )
+        (!Number.isFinite(initialPaid) || !Number.isFinite(paidAmount) || initialPaid < 0 || paidAmount < initialPaid || paidAmount > total)
       ) {
         throw new Error(`Invalid purchase payment: ${purchaseId}`);
       }
 
       const paymentMethod = item.payment_method || "Cash";
-
-      const paymentStatus = paidAmount === null
-        ? null
-        : getPaymentStatus(paidAmount, total);
-
-      // PURCHASE HEADER
+      const paymentStatus = paidAmount === null ? null : getPaymentStatus(paidAmount, total);
 
       const purchaseResult = await client.query(
         `INSERT INTO purchases
           (client_id, supplier_id, invoice_number,
            purchase_date, total_amount, paid_amount,
-           initial_paid_amount, payment_method, payment_status)
+           initial_paid_amount, payment_method, payment_status, created_by_id, created_by_name, notes)
          VALUES (
            $1, $2, $3,
            COALESCE($4::date, CURRENT_DATE),
@@ -531,7 +688,8 @@ router.post("/all", async (req, res) => {
            COALESCE($6, 0),
            COALESCE($7, 0),
            $8,
-           COALESCE($9, 'Unpaid')
+           COALESCE($9, 'Unpaid'),
+           $10, $11, $12
          )
          ON CONFLICT (client_id) WHERE client_id IS NOT NULL
          DO UPDATE SET
@@ -540,51 +698,42 @@ router.post("/all", async (req, res) => {
            purchase_date = EXCLUDED.purchase_date,
            total_amount = EXCLUDED.total_amount,
            paid_amount = CASE
-             WHEN $6::numeric IS NULL
-             THEN purchases.paid_amount
+             WHEN $6::numeric IS NULL THEN purchases.paid_amount
              ELSE EXCLUDED.paid_amount
            END,
            initial_paid_amount = CASE
-             WHEN $7::numeric IS NULL
-             THEN purchases.initial_paid_amount
+             WHEN $7::numeric IS NULL THEN purchases.initial_paid_amount
              ELSE EXCLUDED.initial_paid_amount
            END,
            payment_method = COALESCE($8, purchases.payment_method),
            payment_status = CASE
-             WHEN $9::text IS NULL
-             THEN purchases.payment_status
+             WHEN $9::text IS NULL THEN purchases.payment_status
              ELSE EXCLUDED.payment_status
            END
          RETURNING id`,
         [
           purchaseId,
           supplierId,
-          item.reference && item.reference !== "-"
-            ? item.reference
-            : null,
-          item.date || null,
+          item.reference && item.reference !== "-" ? item.reference : null,
+          nullIfEmpty(item.date),
           total,
           paidAmount,
           initialPaid,
           paymentMethod,
-          paymentStatus
+          paymentStatus,
+          item.createdById ? String(item.createdById) : null,
+          nullIfEmpty(item.createdByName),
+          nullIfEmpty(item.notes)
         ]
       );
 
       const dbPurchaseId = purchaseResult.rows[0].id;
-
       syncedPurchaseIds.set(purchaseId, dbPurchaseId);
 
-      // PURCHASE ITEM
-      // Does not change stock: products collection already
-      // contains the current local stock quantity.
-
       const purchaseItemClientId = `${purchaseId}:item`;
-
       await client.query(
         `INSERT INTO purchase_items
-          (client_id, purchase_id, product_id,
-           quantity, unit_price, total_price)
+          (client_id, purchase_id, product_id, quantity, unit_price, total_price)
          VALUES ($1, $2, $3, $4, $5, $6)
          ON CONFLICT (client_id) WHERE client_id IS NOT NULL
          DO UPDATE SET
@@ -593,14 +742,7 @@ router.post("/all", async (req, res) => {
            quantity = EXCLUDED.quantity,
            unit_price = EXCLUDED.unit_price,
            total_price = EXCLUDED.total_price`,
-        [
-          purchaseItemClientId,
-          dbPurchaseId,
-          productId,
-          quantity,
-          cost,
-          total
-        ]
+        [purchaseItemClientId, dbPurchaseId, productId, Math.round(quantity), cost, total]
       );
 
       counts.purchases++;
@@ -612,140 +754,79 @@ router.post("/all", async (req, res) => {
 
     for (const item of invoices) {
       const invoiceClientId = getClientId(item);
+      if (!invoiceClientId) continue;
 
-      if (!invoiceClientId) {
-        console.warn("Invoice skipped: ID missing", item);
-        continue;
-      }
-
-      const invoiceNumber = String(
-        item.invoice_number || item.id || ""
-      ).trim();
-
+      const invoiceNumber = String(item.invoice_number || item.id || "").trim();
       if (!invoiceNumber) {
-        throw new Error(
-          `Invoice number missing for ${invoiceClientId}`
-        );
+        throw new Error(`Invoice number missing for ${invoiceClientId}`);
       }
 
-      // CUSTOMER MATCHING
-
-      const customerName = String(
-        item.customer || item.customer_name || ""
-      ).trim();
-
+      const customerName = String(item.customer || item.customer_name || "").trim();
       const customerPhone = String(item.phone || "").trim();
 
-      let customerId = null;
+      let customerId = item.customerId ? syncedCustomerIds.get(item.customerId) || null : null;
 
-      if (customerName) {
+      if (!customerId && customerName) {
         const customerResult = await client.query(
-          `SELECT id
-           FROM customers
+          `SELECT id FROM customers
            WHERE LOWER(TRIM(name)) = LOWER(TRIM($1))
              AND COALESCE(phone, '') = $2
-           ORDER BY id
-           LIMIT 1`,
+           ORDER BY id LIMIT 1`,
           [customerName, customerPhone]
         );
 
         if (customerResult.rows.length > 0) {
           customerId = customerResult.rows[0].id;
         } else {
-          const customerClientId =
-            `invoice-customer:${invoiceClientId}`;
-
+          const customerClientId = `invoice-customer:${invoiceClientId}`;
           const newCustomer = await client.query(
-            `INSERT INTO customers
-              (client_id, name, phone)
+            `INSERT INTO customers (client_id, name, phone)
              VALUES ($1, $2, $3)
-             ON CONFLICT (client_id)
-             DO UPDATE SET
-               name = EXCLUDED.name,
-               phone = EXCLUDED.phone
+             ON CONFLICT (client_id) DO UPDATE SET name = EXCLUDED.name, phone = EXCLUDED.phone
              RETURNING id`,
-            [
-              customerClientId,
-              customerName,
-              customerPhone || null
-            ]
+            [customerClientId, customerName, customerPhone || null]
           );
-
           customerId = newCustomer.rows[0].id;
         }
       }
 
-      // VEHICLE MATCHING
-
       const vehicleValue = String(item.vehicle || "").trim();
-
       let vehicleId = null;
 
       if (vehicleValue && vehicleValue !== "-") {
         const vehicleResult = await client.query(
-          `SELECT id
-           FROM vehicles
-           WHERE registration_number = $1
-              OR vehicle_name = $1
-           ORDER BY id
-           LIMIT 1`,
+          `SELECT id FROM vehicles WHERE registration_number = $1 OR vehicle_name = $1 ORDER BY id LIMIT 1`,
           [vehicleValue]
         );
-
         if (vehicleResult.rows.length) {
           vehicleId = vehicleResult.rows[0].id;
         }
       }
 
-      // INVOICE AMOUNTS
-
-      const subtotal = validAmount(
-        item.subtotal ?? 0,
-        "invoice subtotal"
-      );
-
-      const discount = validAmount(
-        item.discount ?? 0,
-        "invoice discount"
-      );
-
-      const tax = validAmount(
-        item.tax ?? 0,
-        "invoice tax"
-      );
-
-      const totalAmount = validAmount(
-        item.total ?? item.total_amount ?? 0,
-        "invoice total"
-      );
-
-      const paidAmount = validAmount(
-        item.paid ?? item.paid_amount ?? 0,
-        "invoice paid amount"
-      );
+      const subtotal = validAmount(item.subtotal ?? 0, "invoice subtotal");
+      const discount = validAmount(item.discount ?? 0, "invoice discount");
+      const tax = validAmount(item.tax ?? 0, "invoice tax");
+      const totalAmount = validAmount(item.total ?? item.total_amount ?? 0, "invoice total");
+      const paidAmount = validAmount(item.paid ?? item.paid_amount ?? 0, "invoice paid amount");
 
       if (paidAmount > totalAmount) {
-        throw new Error(
-          `Invoice payment exceeds total: ${invoiceClientId}`
-        );
+        throw new Error(`Invoice payment exceeds total: ${invoiceClientId}`);
       }
 
-      const paymentStatus = getPaymentStatus(
-        paidAmount,
-        totalAmount
-      );
-
-      // INVOICE HEADER
+      const paymentStatus = getPaymentStatus(paidAmount, totalAmount);
 
       const invoiceResult = await client.query(
         `INSERT INTO invoices
           (client_id, invoice_number, customer_id, vehicle_id,
            invoice_date, subtotal, discount, tax,
-           total_amount, paid_amount, payment_status)
+           total_amount, paid_amount, payment_status,
+           payment_method, service_type, mileage, next_oil_change,
+           vehicle_reg, created_by_id, created_by_name, status, notes, extra_fields)
          VALUES (
            $1, $2, $3, $4,
            COALESCE($5::timestamp, CURRENT_TIMESTAMP),
-           $6, $7, $8, $9, $10, $11
+           $6, $7, $8, $9, $10, $11,
+           $12, $13, $14, $15, $16, $17, $18, $19, $20, $21::jsonb
          )
          ON CONFLICT (client_id) WHERE client_id IS NOT NULL
          DO UPDATE SET
@@ -758,40 +839,46 @@ router.post("/all", async (req, res) => {
            tax = EXCLUDED.tax,
            total_amount = EXCLUDED.total_amount,
            paid_amount = EXCLUDED.paid_amount,
-           payment_status = EXCLUDED.payment_status
+           payment_status = EXCLUDED.payment_status,
+           payment_method = EXCLUDED.payment_method,
+           service_type = EXCLUDED.service_type,
+           mileage = EXCLUDED.mileage,
+           next_oil_change = EXCLUDED.next_oil_change,
+           vehicle_reg = EXCLUDED.vehicle_reg,
+           status = EXCLUDED.status,
+           notes = EXCLUDED.notes,
+           extra_fields = EXCLUDED.extra_fields
          RETURNING id`,
         [
           invoiceClientId,
           invoiceNumber,
           customerId,
           vehicleId,
-          item.date || null,
+          nullIfEmpty(item.date),
           subtotal,
           discount,
           tax,
           totalAmount,
           paidAmount,
-          paymentStatus
+          paymentStatus,
+          item.paymentMethod || item.payment_method || "Cash",
+          nullIfEmpty(item.service),
+          item.mileage ? Math.round(Number(item.mileage)) : null,
+          item.nextOilChange ? Math.round(Number(item.nextOilChange)) : null,
+          vehicleValue && vehicleValue !== "-" ? vehicleValue : null,
+          item.createdById ? String(item.createdById) : null,
+          nullIfEmpty(item.createdByName),
+          item.status || "Approved",
+          nullIfEmpty(item.notes),
+          JSON.stringify(item.extraFields || {})
         ]
       );
 
       const databaseInvoiceId = invoiceResult.rows[0].id;
+      syncedInvoiceIds.set(invoiceClientId, databaseInvoiceId);
 
-      syncedInvoiceIds.set(
-        invoiceClientId,
-        databaseInvoiceId
-      );
-
-      // INVOICE ITEMS
-
-      let invoiceItems = Array.isArray(item.items)
-        ? item.items
-        : [];
-
-      if (
-        invoiceItems.length === 0 &&
-        String(item.service || "").trim()
-      ) {
+      let invoiceItems = Array.isArray(item.items) ? item.items : [];
+      if (invoiceItems.length === 0 && String(item.service || "").trim()) {
         invoiceItems = [{
           product: item.service,
           qty: 1,
@@ -802,87 +889,40 @@ router.post("/all", async (req, res) => {
 
       for (let index = 0; index < invoiceItems.length; index++) {
         const line = invoiceItems[index] || {};
-
-        const itemName = String(
-          line.product || line.item_name || line.name || ""
-        ).trim();
-
+        const itemName = String(line.product || line.item_name || line.name || "").trim();
         if (!itemName) continue;
 
-        const quantity = Number(
-          line.qty ?? line.quantity ?? 1
-        );
+        const quantity = Math.max(1, Math.round(Number(line.qty ?? line.quantity ?? 1)));
+        const unitPrice = Number(line.price ?? line.unit_price ?? 0);
+        const lineDiscount = Number(line.discount ?? 0);
+        const lineTotal = Number(line.total ?? line.total_price ?? Math.max(0, quantity * unitPrice - lineDiscount));
 
-        const unitPrice = Number(
-          line.price ?? line.unit_price ?? 0
-        );
-
-        const lineTotal = Number(
-          line.total ??
-          line.total_price ??
-          quantity * unitPrice
-        );
-
-        if (
-          !Number.isInteger(quantity) ||
-          quantity <= 0 ||
-          !Number.isFinite(unitPrice) ||
-          unitPrice < 0 ||
-          !Number.isFinite(lineTotal) ||
-          lineTotal < 0
-        ) {
-          throw new Error(
-            `Invalid invoice item in invoice ${invoiceClientId}`
-          );
-        }
-
-        // PRODUCT MATCHING FOR COST
-
-        const productClientId = String(
-          line.product_client_id || ""
-        ).trim();
-
+        const productClientId = String(line.product_client_id || "").trim();
         let productResult;
-
         if (productClientId) {
           productResult = await client.query(
-            `SELECT id, purchase_price
-             FROM products
-             WHERE client_id = $1
-             LIMIT 1`,
+            `SELECT id, purchase_price FROM products WHERE client_id = $1 LIMIT 1`,
             [productClientId]
           );
         } else {
           productResult = await client.query(
-            `SELECT id, purchase_price
-             FROM products
-             WHERE LOWER(TRIM(name)) = LOWER(TRIM($1))
-             ORDER BY id
-             LIMIT 1`,
+            `SELECT id, purchase_price FROM products WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) ORDER BY id LIMIT 1`,
             [itemName]
           );
         }
 
-        const productId = productResult.rows.length
-          ? productResult.rows[0].id
-          : null;
-
+        const productId = productResult.rows.length ? productResult.rows[0].id : null;
         const unitCost = validAmount(
-          line.unit_cost ??
-          line.cost ??
-          productResult.rows[0]?.purchase_price ??
-          0,
+          line.unit_cost ?? line.cost ?? productResult.rows[0]?.purchase_price ?? 0,
           "invoice item unit cost"
         );
 
-        const itemClientId =
-          `${invoiceClientId}:item:${index}`;
-
+        const itemClientId = `${invoiceClientId}:item:${index}`;
         await client.query(
           `INSERT INTO invoice_items
             (client_id, invoice_id, product_id, item_name,
-             quantity, unit_price, total_price, unit_cost)
-           VALUES ($1, $2, $3, $4, $5, $6, $7, $8)
+             quantity, unit_price, discount, total_price, unit_cost)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9)
            ON CONFLICT (client_id) WHERE client_id IS NOT NULL
            DO UPDATE SET
              invoice_id = EXCLUDED.invoice_id,
@@ -890,18 +930,10 @@ router.post("/all", async (req, res) => {
              item_name = EXCLUDED.item_name,
              quantity = EXCLUDED.quantity,
              unit_price = EXCLUDED.unit_price,
+             discount = EXCLUDED.discount,
              total_price = EXCLUDED.total_price,
              unit_cost = EXCLUDED.unit_cost`,
-          [
-            itemClientId,
-            databaseInvoiceId,
-            productId,
-            itemName,
-            quantity,
-            unitPrice,
-            lineTotal,
-            unitCost
-          ]
+          [itemClientId, databaseInvoiceId, productId, itemName, quantity, unitPrice, lineDiscount, lineTotal, unitCost]
         );
 
         counts.invoice_items++;
@@ -916,57 +948,23 @@ router.post("/all", async (req, res) => {
 
     for (const item of payments) {
       const paymentClientId = getClientId(item);
+      if (!paymentClientId) continue;
 
-      if (!paymentClientId) {
-        console.warn("Payment skipped: ID missing", item);
-        continue;
-      }
+      const localInvoiceId = String(item.invoice || item.invoice_id || "").trim();
+      if (!localInvoiceId) continue;
 
-      const localInvoiceId = String(
-        item.invoice || item.invoice_id || ""
-      ).trim();
-
-      if (!localInvoiceId) {
-        console.warn(
-          "Payment skipped: invoice ID missing",
-          paymentClientId
-        );
-        continue;
-      }
-
-      let databaseInvoiceId =
-        syncedInvoiceIds.get(localInvoiceId);
-
+      let databaseInvoiceId = syncedInvoiceIds.get(localInvoiceId);
       if (!databaseInvoiceId) {
         const invoiceLookup = await client.query(
-          `SELECT id
-           FROM invoices
-           WHERE client_id = $1
-           LIMIT 1`,
+          `SELECT id FROM invoices WHERE client_id = $1 LIMIT 1`,
           [localInvoiceId]
         );
-
-        if (!invoiceLookup.rows.length) {
-          console.warn(
-            "Payment skipped: linked invoice not found",
-            paymentClientId
-          );
-          continue;
-        }
-
+        if (!invoiceLookup.rows.length) continue;
         databaseInvoiceId = invoiceLookup.rows[0].id;
-
-        syncedInvoiceIds.set(
-          localInvoiceId,
-          databaseInvoiceId
-        );
+        syncedInvoiceIds.set(localInvoiceId, databaseInvoiceId);
       }
 
-      const amount = validAmount(
-        item.amount,
-        "customer payment",
-        false
-      );
+      const amount = validAmount(item.amount, "customer payment", false);
 
       await client.query(
         `INSERT INTO payments
@@ -990,9 +988,9 @@ router.post("/all", async (req, res) => {
           databaseInvoiceId,
           amount,
           item.method || item.payment_method || "Cash",
-          item.date || item.payment_date || null,
-          item.reference_number || null,
-          item.notes || null
+          nullIfEmpty(item.date || item.payment_date),
+          nullIfEmpty(item.reference_number),
+          nullIfEmpty(item.notes)
         ]
       );
 
@@ -1005,71 +1003,31 @@ router.post("/all", async (req, res) => {
 
     for (const item of supplierPayments) {
       const paymentClientId = getClientId(item);
+      if (!paymentClientId) continue;
 
-      if (!paymentClientId) {
-        throw new Error("Supplier payment ID missing");
-      }
+      const localPurchaseId = String(item.purchase || item.purchase_id || "").trim();
+      if (!localPurchaseId) continue;
 
-      const localPurchaseId = String(
-        item.purchase || item.purchase_id || ""
-      ).trim();
-
-      if (!localPurchaseId) {
-        throw new Error(
-          `Purchase ID missing for supplier payment ${paymentClientId}`
-        );
-      }
-
-      let databasePurchaseId =
-        syncedPurchaseIds.get(localPurchaseId);
-
+      let databasePurchaseId = syncedPurchaseIds.get(localPurchaseId);
       if (!databasePurchaseId) {
         const lookup = await client.query(
-          `SELECT id
-           FROM purchases
-           WHERE client_id = $1
-           LIMIT 1`,
+          `SELECT id FROM purchases WHERE client_id = $1 LIMIT 1`,
           [localPurchaseId]
         );
-
-        if (!lookup.rows.length) {
-          console.warn(
-            "Supplier payment skipped: purchase not found",
-            paymentClientId
-          );
-          continue;
-        }
-
+        if (!lookup.rows.length) continue;
         databasePurchaseId = lookup.rows[0].id;
       }
 
-      const amount = validAmount(
-        item.amount,
-        "supplier payment",
-        false
-      );
-
-      const paymentMethod =
-        item.method || item.payment_method || "Cash";
+      const amount = validAmount(item.amount, "supplier payment", false);
+      const paymentMethod = item.method || item.payment_method || "Cash";
 
       const purchaseLookup = await client.query(
-        `SELECT id, total_amount, initial_paid_amount
-         FROM purchases
-         WHERE id = $1
-         FOR UPDATE`,
+        `SELECT id, total_amount, initial_paid_amount FROM purchases WHERE id = $1 FOR UPDATE`,
         [databasePurchaseId]
       );
-
-      if (!purchaseLookup.rows.length) {
-        throw new Error(
-          `Purchase not found for supplier payment ${paymentClientId}`
-        );
-      }
+      if (!purchaseLookup.rows.length) continue;
 
       const purchase = purchaseLookup.rows[0];
-
-      // Save payment history.
-      // Upsert makes repeated offline sync safe.
 
       await client.query(
         `INSERT INTO supplier_payments
@@ -1096,69 +1054,207 @@ router.post("/all", async (req, res) => {
           databasePurchaseId,
           amount,
           paymentMethod,
-          item.date || item.payment_date || null,
-          item.reference_number || item.reference || null,
-          item.notes || null
+          nullIfEmpty(item.date || item.payment_date),
+          nullIfEmpty(item.reference_number || item.reference),
+          nullIfEmpty(item.notes)
         ]
       );
 
-      // Recalculate total paid from initial payment + history.
-
       const paymentTotal = await client.query(
-        `SELECT COALESCE(SUM(amount), 0) AS total
-         FROM supplier_payments
-         WHERE purchase_id = $1`,
+        `SELECT COALESCE(SUM(amount), 0) AS total FROM supplier_payments WHERE purchase_id = $1`,
         [databasePurchaseId]
       );
 
-      const initialPaid = Number(
-        purchase.initial_paid_amount || 0
-      );
+      const initialPaid = Number(purchase.initial_paid_amount || 0);
+      const cumulativePaid = initialPaid + Number(paymentTotal.rows[0].total || 0);
+      const purchaseTotal = Number(purchase.total_amount || 0);
 
-      const cumulativePaid =
-        initialPaid + Number(paymentTotal.rows[0].total || 0);
-
-      const purchaseTotal = Number(
-        purchase.total_amount || 0
-      );
-
-      if (cumulativePaid > purchaseTotal) {
-        throw new Error(
-          `Supplier payments exceed purchase total: ${paymentClientId}`
+      if (cumulativePaid <= purchaseTotal) {
+        await client.query(
+          `UPDATE purchases SET paid_amount = $1, payment_status = $2 WHERE id = $3`,
+          [cumulativePaid, getPaymentStatus(cumulativePaid, purchaseTotal), databasePurchaseId]
         );
       }
-
-      await client.query(
-        `UPDATE purchases
-         SET paid_amount = $1,
-             payment_status = $2
-         WHERE id = $3`,
-        [
-          cumulativePaid,
-          getPaymentStatus(cumulativePaid, purchaseTotal),
-          databasePurchaseId
-        ]
-      );
 
       counts.supplier_payments++;
     }
 
     // =====================================
-    // COMMIT
+    // OTHER INCOME
     // =====================================
+
+    for (const item of otherIncome) {
+      const clientId = getClientId(item);
+      if (!clientId) continue;
+      const typeVal = String(item.incomeType || item.income_type || "").trim();
+      const amt = validAmount(item.amount, "other income amount", false);
+      if (!typeVal) continue;
+
+      await client.query(
+        `INSERT INTO other_income (
+          client_id, income_type, amount, income_date, description,
+          payment_method, reference_number, created_by_id, created_by_name
+        ) VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, $7, $8, $9)
+        ON CONFLICT (client_id) DO UPDATE SET
+          income_type = EXCLUDED.income_type,
+          amount = EXCLUDED.amount,
+          income_date = EXCLUDED.income_date,
+          description = EXCLUDED.description,
+          payment_method = EXCLUDED.payment_method,
+          reference_number = EXCLUDED.reference_number`,
+        [
+          clientId,
+          typeVal,
+          amt,
+          nullIfEmpty(item.date || item.income_date),
+          nullIfEmpty(item.description),
+          item.method || item.payment_method || "Cash",
+          nullIfEmpty(item.reference || item.reference_number),
+          item.createdById ? String(item.createdById) : null,
+          nullIfEmpty(item.createdByName)
+        ]
+      );
+      counts.other_income++;
+    }
+
+    // =====================================
+    // LOANS + LOAN INSTALLMENTS
+    // =====================================
+
+    for (const item of loans) {
+      const clientId = getClientId(item);
+      if (!clientId) continue;
+      const lender = String(item.lender || item.lender_name || "").trim();
+      if (!lender) continue;
+
+      const resLoan = await client.query(
+        `INSERT INTO loans (
+          client_id, lender_name, loan_amount, received_date, loan_type,
+          payment_method, description, total_installments, remaining_amount,
+          status, created_by_id, created_by_name
+        ) VALUES ($1, $2, $3, COALESCE($4::date, CURRENT_DATE), $5, $6, $7, $8, $9, $10, $11, $12)
+        ON CONFLICT (client_id) DO UPDATE SET
+          lender_name = EXCLUDED.lender_name,
+          loan_amount = EXCLUDED.loan_amount,
+          received_date = EXCLUDED.received_date,
+          loan_type = EXCLUDED.loan_type,
+          payment_method = EXCLUDED.payment_method,
+          description = EXCLUDED.description,
+          total_installments = EXCLUDED.total_installments,
+          remaining_amount = EXCLUDED.remaining_amount,
+          status = EXCLUDED.status
+        RETURNING id`,
+        [
+          clientId,
+          lender,
+          validAmount(item.amount ?? item.loan_amount ?? 0, "loan amount"),
+          nullIfEmpty(item.date || item.received_date),
+          item.loanType || item.loan_type || "Business Loan",
+          item.method || item.payment_method || "Cash",
+          nullIfEmpty(item.description),
+          Math.max(1, Math.round(Number(item.totalInstallments ?? item.total_installments ?? 1))),
+          validAmount(item.remainingAmount ?? item.remaining_amount ?? item.amount ?? 0, "remaining loan amount"),
+          item.status || "Active",
+          item.createdById ? String(item.createdById) : null,
+          nullIfEmpty(item.createdByName)
+        ]
+      );
+      syncedLoanIds.set(clientId, resLoan.rows[0].id);
+      counts.loans++;
+    }
+
+    for (const item of loanInstallments) {
+      const clientId = getClientId(item);
+      if (!clientId) continue;
+      const loanClientId = String(item.loanId || item.loan_client_id || "").trim();
+      if (!loanClientId) continue;
+
+      let dbLoanId = syncedLoanIds.get(loanClientId);
+      if (!dbLoanId) {
+        const lres = await client.query("SELECT id FROM loans WHERE client_id = $1 LIMIT 1", [loanClientId]);
+        if (lres.rows.length) {
+          dbLoanId = lres.rows[0].id;
+          syncedLoanIds.set(loanClientId, dbLoanId);
+        }
+      }
+
+      await client.query(
+        `INSERT INTO loan_installments (
+          client_id, loan_client_id, loan_id, installment_number,
+          amount, paid_amount, due_date, paid_date, status,
+          payment_method, interest_amount, notes
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7::date, $8::date, $9, $10, $11, $12)
+        ON CONFLICT (client_id) DO UPDATE SET
+          loan_id = COALESCE(EXCLUDED.loan_id, loan_installments.loan_id),
+          installment_number = EXCLUDED.installment_number,
+          amount = EXCLUDED.amount,
+          paid_amount = EXCLUDED.paid_amount,
+          due_date = EXCLUDED.due_date,
+          paid_date = EXCLUDED.paid_date,
+          status = EXCLUDED.status,
+          payment_method = EXCLUDED.payment_method,
+          interest_amount = EXCLUDED.interest_amount,
+          notes = EXCLUDED.notes`,
+        [
+          clientId,
+          loanClientId,
+          dbLoanId || null,
+          Math.max(1, Math.round(Number(item.installmentNumber ?? item.installment_number ?? 1))),
+          validAmount(item.amount ?? 0, "installment amount"),
+          validAmount(item.paidAmount ?? item.paid_amount ?? 0, "installment paid amount"),
+          nullIfEmpty(item.dueDate || item.due_date),
+          nullIfEmpty(item.paidDate || item.paid_date),
+          item.status || "Pending",
+          item.method || item.payment_method || "Cash",
+          validAmount(item.interestAmount ?? item.interest_amount ?? 0, "interest amount"),
+          nullIfEmpty(item.notes)
+        ]
+      );
+      counts.loan_installments++;
+    }
+
+    // =====================================
+    // ACTIVITY NOTIFICATIONS
+    // =====================================
+
+    for (const item of notifications) {
+      const clientId = getClientId(item);
+      if (!clientId) continue;
+
+      await client.query(
+        `INSERT INTO activity_notifications (
+          client_id, user_id, user_name, activity_type,
+          record_type, record_id, record_number, amount,
+          description, is_read, created_at
+        ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9, $10, COALESCE($11::timestamp, CURRENT_TIMESTAMP))
+        ON CONFLICT (client_id) DO UPDATE SET
+          is_read = EXCLUDED.is_read`,
+        [
+          clientId,
+          item.userId ? String(item.userId) : null,
+          nullIfEmpty(item.userName),
+          item.activityType || item.activity_type || "Activity",
+          nullIfEmpty(item.recordType),
+          nullIfEmpty(item.recordId),
+          nullIfEmpty(item.recordNumber),
+          Number(item.amount || 0),
+          nullIfEmpty(item.description),
+          Boolean(item.isRead ?? item.is_read ?? false),
+          nullIfEmpty(item.createdAt)
+        ]
+      );
+      counts.notifications++;
+    }
 
     await client.query("COMMIT");
 
     res.json({
       success: true,
-      message: "Central sync completed successfully",
+      message: "BizManager central sync completed successfully",
       counts
     });
-
   } catch (error) {
-    if (client) {
-      await client.query("ROLLBACK");
-    }
+    if (client) await client.query("ROLLBACK");
 
     console.error("Central sync error:", error);
 
@@ -1167,11 +1263,8 @@ router.post("/all", async (req, res) => {
       message: "Central sync failed",
       error: error.message
     });
-
   } finally {
-    if (client) {
-      client.release();
-    }
+    if (client) client.release();
   }
 });
 

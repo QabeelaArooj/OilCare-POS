@@ -78,7 +78,7 @@ async function createDatabaseBackup() {
     `);
 
     const backup = {
-      application: "OilCare POS",
+      application: "BizManager POS",
       backup_date: new Date().toISOString(),
       database: "Neon PostgreSQL",
       tables: {}
@@ -156,14 +156,14 @@ async function sendBackupEmailOnce() {
     const result = await transporter.sendMail({
       from: process.env.GMAIL_USER,
       to: process.env.BACKUP_EMAIL_TO || "fstautocare@gmail.com",
-      subject: `OilCare POS Database Backup - ${date}`,
+      subject: `BizManager Database Backup - ${date}`,
       text:
-        "Attached is the OilCare POS database backup.\n" +
+        "Attached is the BizManager database backup.\n" +
         `Backup date: ${backup.backup_date}\n` +
         `Tables included: ${Object.keys(backup.tables).length}\n` +
         "The attachment is a compressed JSON file (.json.gz).",
       attachments: [{
-        filename: `OilCare-Backup-${date}.json.gz`,
+        filename: `BizManager-Backup-${date}.json.gz`,
         content: compressed,
         contentType: "application/gzip"
       }]

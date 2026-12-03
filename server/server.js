@@ -4,6 +4,7 @@ const crypto = require("node:crypto");
 require("dotenv").config();
 
 const pool = require("./db");
+const { ensureSchema } = require("./migrations");
 const customersRouter = require("./routes/customers");
 const syncRouter = require("./routes/sync");
 const purchasesRouter = require("./routes/purchases");
@@ -11,14 +12,23 @@ const productsRouter = require("./routes/products");
 const suppliersRouter = require("./routes/suppliers");
 const expensesRouter = require("./routes/expenses");
 const vehiclesRouter = require("./routes/vehicles");
+const settingsRouter = require("./routes/settings");
+const otherIncomeRouter = require("./routes/otherIncome");
+const loansRouter = require("./routes/loans");
+const usersRouter = require("./routes/users");
+const messagingRouter = require("./routes/messaging");
+const printBridgeRouter = require("./routes/printBridge");
 const { sendBackupEmail, startDailyBackup } = require("./backup");
 
 const app = express();
 app.use(cors());
-app.use(express.json({ limit: "10mb" }));
+app.use(express.json({ limit: "15mb" }));
 
 app.get("/", (req, res) => {
-  res.json({ message: "OilCare POS Backend is running!", status: "Success" });
+  res.json({
+    message: "BizManager – All-in-One Business Management System Backend is running!",
+    status: "Success"
+  });
 });
 
 app.get("/health", async (req, res) => {
@@ -31,7 +41,7 @@ app.get("/health", async (req, res) => {
   }
 });
 
-// Existing APIs remain connected.
+// Core & Extended APIs
 app.use("/api/customers", customersRouter);
 app.use("/api/sync", syncRouter);
 app.use("/api/purchases", purchasesRouter);
@@ -39,6 +49,12 @@ app.use("/api/products", productsRouter);
 app.use("/api/suppliers", suppliersRouter);
 app.use("/api/expenses", expensesRouter);
 app.use("/api/vehicles", vehiclesRouter);
+app.use("/api/settings", settingsRouter);
+app.use("/api/other-income", otherIncomeRouter);
+app.use("/api/loans", loansRouter);
+app.use("/api/users", usersRouter);
+app.use("/api/sms", messagingRouter);
+app.use("/api/print", printBridgeRouter);
 
 // Protected manual email-backup endpoint.
 app.post("/api/backup/run", async (req, res) => {
@@ -65,7 +81,7 @@ app.post("/api/backup/run", async (req, res) => {
     const result = await sendBackupEmail();
     return res.json({
       success: true,
-      message: "OilCare database backup email sent successfully.",
+      message: "BizManager database backup email sent successfully.",
       ...result
     });
   } catch (error) {
@@ -79,13 +95,18 @@ app.post("/api/backup/run", async (req, res) => {
 });
 
 const PORT = process.env.PORT || 5000;
-const server = app.listen(PORT, () => {
-  console.log(`OilCare POS Server running on port ${PORT}`);
+const server = app.listen(PORT, async () => {
+  console.log(`BizManager Server running on port ${PORT}`);
+  try {
+    await ensureSchema();
+  } catch (err) {
+    console.error("Schema migration deferred (database offline or unavailable):", err.message);
+  }
   startDailyBackup();
 });
 
 function shutdown(signal) {
-  console.log(`${signal} received. Closing OilCare server...`);
+  console.log(`${signal} received. Closing BizManager server...`);
   server.close(() => {
     pool.end().finally(() => process.exit(0));
   });

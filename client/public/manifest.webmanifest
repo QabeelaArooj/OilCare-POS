@@ -1,12 +1,11 @@
-
 {
-  "name": "OilCare POS",
-  "short_name": "OilCare",
-  "description": "Oil Change Business Management System",
+  "name": "BizManager – All-in-One Business Management System",
+  "short_name": "BizManager",
+  "description": "All-in-One Multi-Business POS, Inventory, Accounting & Loan Management System",
   "start_url": "/",
   "scope": "/",
   "display": "standalone",
   "orientation": "any",
   "background_color": "#ffffff",
-  "theme_color": "#0f172a"
+  "theme_color": "#111d35"
 }

@@ -1,29 +1,35 @@
-
 import { openDB } from "idb";
 
+// Keep existing DB_NAME so all previously saved local browser records remain intact.
 const DB_NAME = "oilcare-pos-db";
-const DB_VERSION = 2;
+const DB_VERSION = 3;
+
+export const ALL_STORES = [
+  "customers",
+  "vehicles",
+  "products",
+  "suppliers",
+  "purchases",
+  "invoices",
+  "payments",
+  "supplierPayments",
+  "expenses",
+  "stockMovements",
+  "users",
+  "approvals",
+  "auditLogs",
+  "otherIncome",
+  "loans",
+  "loanInstallments",
+  "notifications",
+  "settings",
+  "syncQueue",
+  "syncMeta"
+];
 
 export const dbPromise = openDB(DB_NAME, DB_VERSION, {
   upgrade(db) {
-    const stores = [
-      "customers",
-      "vehicles",
-      "products",
-      "suppliers",
-      "purchases",
-      "invoices",
-      "payments",
-      "supplierPayments", // New store for supplier payment history
-      "expenses",
-      "stockMovements",
-      "users",
-      "approvals",
-      "auditLogs",
-      "syncQueue"
-    ];
-
-    stores.forEach((storeName) => {
+    ALL_STORES.forEach((storeName) => {
       if (!db.objectStoreNames.contains(storeName)) {
         db.createObjectStore(storeName, { keyPath: "id" });
       }
@@ -49,17 +55,21 @@ export async function deleteRecord(storeName, id) {
   return db.delete(storeName, id);
 }
 
-// Add a change to the sync queue
-export async function addToSyncQueue(change) {
+// Add or coalesce a pending sync operation in syncQueue (prevents duplicate queue entries)
+export async function enqueueSyncOperation(storeName, action = "upsert", summary = "") {
   const db = await dbPromise;
-
+  const queueId = `pending:${storeName}`;
+  const existing = await db.get("syncQueue", queueId);
   const record = {
-    ...change,
-    id: crypto.randomUUID(),
-    createdAt: new Date().toISOString(),
+    id: queueId,
+    storeName,
+    action,
+    summary: summary || `${storeName} updated`,
+    count: (existing?.count || 0) + 1,
+    createdAt: existing?.createdAt || new Date().toISOString(),
+    updatedAt: new Date().toISOString(),
     synced: false
   };
-
   await db.put("syncQueue", record);
   return record;
 }
@@ -68,12 +78,26 @@ export async function addToSyncQueue(change) {
 export async function getPendingSync() {
   const db = await dbPromise;
   const records = await db.getAll("syncQueue");
-
   return records.filter((record) => !record.synced);
 }
 
-// Remove a change after successful sync
-export async function removeSyncedChange(id) {
+// Clear all pending sync entries after a successful central sync
+export async function clearSyncedQueue(syncedIds) {
   const db = await dbPromise;
-  return db.delete("syncQueue", id);
+  const tx = db.transaction("syncQueue", "readwrite");
+  for (const id of syncedIds) {
+    await tx.store.delete(id);
+  }
+  await tx.done;
+}
+
+// Persist sync metadata (lastSyncAt, lastError)
+export async function saveSyncMeta(meta) {
+  const db = await dbPromise;
+  return db.put("syncMeta", { id: "sync-status", ...meta });
+}
+
+export async function getSyncMeta() {
+  const db = await dbPromise;
+  return (await db.get("syncMeta", "sync-status")) || null;
 }
