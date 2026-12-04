@@ -123,6 +123,12 @@ router.post("/", requirePermission("users"), async (req, res) => {
         JSON.stringify(u.permissions || {})
       ]
     );
+
+    if (result.rows.length === 0) {
+      const current = await pool.query(`SELECT ${USER_FIELDS} FROM users WHERE client_id = $1 LIMIT 1`, [clientId]);
+      return res.status(200).json({ success: true, user: current.rows[0], skippedOlderUpdate: true });
+    }
+
     res.status(201).json({ success: true, user: result.rows[0] });
   } catch (error) {
     console.error("Save user error:", error.message);

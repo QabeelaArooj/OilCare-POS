@@ -35,6 +35,19 @@ const nullIfEmpty = (val) => {
   return s ? s : null;
 };
 
+const parseIsoTimestampOrNull = (val) => {
+  if (!val) return null;
+  const ms = Date.parse(val);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+};
+
+const USER_SELECT_SQL = `SELECT id, client_id, name, email, role,
+  CASE WHEN is_active = false OR LOWER(COALESCE(status, 'Active')) = 'inactive' THEN 'Inactive' ELSE 'Active' END AS status,
+  (CASE WHEN is_active = false OR LOWER(COALESCE(status, 'Active')) = 'inactive' THEN false ELSE true END) AS is_active,
+  pin, permissions,
+  to_char(updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
+  FROM users ORDER BY id ASC`;
+
 // =====================================
 // 0. BOOTSTRAP FETCH (RESTORE / HYDRATE)
 // =====================================
@@ -1287,12 +1300,15 @@ router.post("/all", requireActiveUser, async (req, res) => {
       counts.notifications++;
     }
 
+    const latestUsersResult = await client.query(USER_SELECT_SQL);
+
     await client.query("COMMIT");
 
     res.json({
       success: true,
       message: "BizManager central sync completed successfully",
-      counts
+      counts,
+      users: latestUsersResult.rows
     });
   } catch (error) {
     if (client) await client.query("ROLLBACK");

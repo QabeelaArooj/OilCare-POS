@@ -744,7 +744,7 @@ export function BillingView({
                     onClick={() => selectSavedCustomer(customer)}
                   >
                     <div>
-                      <b>{customer.name}</b> · <span>{customer.phone}</span>
+                      <b>{customer.name}</b> ┬╖ <span>{customer.phone}</span>
                     </div>
                     {vList.length > 0 && (
                       <small>Vehicles: {vList.map((v) => v.reg).join(", ")}</small>
@@ -783,7 +783,7 @@ export function BillingView({
                     }}
                     options={selectedCustomerVehicles.map((v) => ({
                       value: v.reg,
-                      label: `${v.reg} · ${[v.make || v.company, v.model].filter(Boolean).join(" ")}`
+                      label: `${v.reg} ┬╖ ${[v.make || v.company, v.model].filter(Boolean).join(" ")}`
                     }))}
                   />
                 ) : (
@@ -990,7 +990,7 @@ export function BillingView({
                         className="btn danger small"
                         onClick={() => setCartItems((old) => old.filter((x) => x.lineId !== it.lineId))}
                       >
-                        ×
+                        ├ù
                       </button>
                     </td>
                   </tr>
@@ -1106,7 +1106,7 @@ export function BillingView({
                 <td>{dateOf(inv.date)}</td>
                 <td>
                   <div>{inv.customer}</div>
-                  <div className="muted">{inv.phone} {inv.vehicle && inv.vehicle !== "-" ? `· ${inv.vehicle}` : ""}</div>
+                  <div className="muted">{inv.phone} {inv.vehicle && inv.vehicle !== "-" ? `┬╖ ${inv.vehicle}` : ""}</div>
                 </td>
                 <td>{money(tot, cur)}</td>
                 <td>{money(pd, cur)}</td>
@@ -1185,7 +1185,7 @@ export function BillingView({
         onClose={() => setViewInvoiceModal(null)}
         wide
         title={`Invoice Details: ${viewInvoiceModal?.invoice_number || viewInvoiceModal?.id || ""}`}
-        subtitle={`${viewInvoiceModal?.isHistorical ? "Historical Previous Bill" : "Sales Invoice"} · ${dateOf(viewInvoiceModal?.date)}`}
+        subtitle={`${viewInvoiceModal?.isHistorical ? "Historical Previous Bill" : "Sales Invoice"} ┬╖ ${dateOf(viewInvoiceModal?.date)}`}
       >
         {viewInvoiceModal && (
           <div>

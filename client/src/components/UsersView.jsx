@@ -1,4 +1,4 @@
-import { useState } from "react";
+﻿import { useState } from "react";
 import {
   fullPermissions,
   PERMISSION_KEYS,
@@ -8,6 +8,8 @@ import {
 import { dateOf, money, number } from "../utils/finance";
 import { API_BASE, getAuthHeaders } from "../utils/invoiceShare";
 import { CommonTable, Field, Modal, SelectField, Stat, Status } from "./UI";
+
+const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 
 export function UsersView({
   users,
@@ -30,7 +32,10 @@ export function UsersView({
     activeUser?.role === "Admin" ||
     Boolean(activeUser?.permissions?.users);
 
-  const [form, setForm] = useState({
+  // Add / Edit User Modal state
+  const [userModalOpen, setUserModalOpen] = useState(false);
+  const [editingUser, setEditingUser] = useState(null);
+  const [userForm, setUserForm] = useState({
     name: "",
     username: "",
     email: "",
@@ -40,11 +45,13 @@ export function UsersView({
     permissions: standardUserPermissions()
   });
 
-  const [editingUser, setEditingUser] = useState(null);
   const [editForm, setEditForm] = useState(null);
   const [statusConfirmUser, setStatusConfirmUser] = useState(null);
   const [permModalUser, setPermModalUser] = useState(null);
   const [permDraft, setPermDraft] = useState({});
+
+  // Confirmation Modals
+  const [deleteConfirmUser, setDeleteConfirmUser] = useState(null);
 
   const pendingInvoices = invoices.filter(
     (i) => i.status === "Pending Approval" || i.status === "Rejected"
@@ -78,7 +85,7 @@ export function UsersView({
     }
 
     const id = makeId("user");
-    const isRoleAdmin = form.role === "Admin / Manager";
+    const status = userForm.status === "Inactive" ? "Inactive" : "Active";
     const newUser = {
       id,
       client_id: id,
@@ -238,17 +245,28 @@ export function UsersView({
   };
 
   const openPermEditor = (u) => {
+    if (!isAdmin) return flash("Only Admin / Manager can edit permissions.");
+    if (String(u.id) === String(activeUser?.id) && !isActorAdminRole) {
+      return flash("You cannot change your own permissions.");
+    }
     setPermModalUser(u);
     setPermDraft(
       u.permissions ||
-        (u.role === "Admin / Manager" || u.role === "Admin"
-          ? fullPermissions()
-          : standardUserPermissions())
+        (isAdminRole(u) ? fullPermissions() : standardUserPermissions())
     );
   };
 
   const savePermissions = () => {
-    if (!permModalUser) return;
+    if (!permModalUser || !isAdmin) return;
+    if (String(permModalUser.id) === String(activeUser?.id) && !isActorAdminRole) {
+      return flash("You cannot change your own permissions.");
+    }
+    const isPrimary = isPrimaryAdminUser(permModalUser);
+    const nextPerms = isPrimary
+      ? { ...permDraft, dashboard: true, users: true, settings: true }
+      : permDraft;
+    const nowIso = new Date().toISOString();
+
     setUsers((old) =>
       old.map((u) => (String(u.id) === String(permModalUser.id) ? { ...u, permissions: permDraft } : u))
     );
@@ -256,27 +274,34 @@ export function UsersView({
     flash(`Permissions updated for ${permModalUser.name}.`);
   };
 
+  const editingSelfRestricted =
+    Boolean(editingUser) &&
+    String(editingUser.id) === String(activeUser?.id) &&
+    !isActorAdminRole;
+  const editingPrimary = isPrimaryAdminUser(editingUser);
+  const editingSelf = Boolean(editingUser) && String(editingUser.id) === String(activeUser?.id);
+
   return (
     <>
       <div className="stats" style={{ gridTemplateColumns: "repeat(3, minmax(0, 1fr))" }}>
         <Stat
           label="Active Session User"
           value={activeUser?.name || "Admin"}
-          icon="♙"
+          icon="Î“Ã–Ã–"
           tone="blue"
           foot={`Role: ${activeUser?.role}`}
         />
         <Stat
           label="Pending Approvals"
           value={invoices.filter((i) => i.status === "Pending Approval").length}
-          icon="◷"
+          icon="Î“Ã¹â•–"
           tone="orange"
           foot="Invoices awaiting Admin approval"
         />
         <Stat
           label="Unread Notifications"
           value={notifications.filter((n) => !n.isRead).length}
-          icon="🔔"
+          icon="â‰¡Æ’Ã¶Ã¶"
           tone="purple"
           foot="Multi-user activity alerts"
         />
@@ -515,7 +540,7 @@ export function UsersView({
         open={Boolean(editingUser && editForm)}
         onClose={() => { setEditingUser(null); setEditForm(null); }}
         wide
-        title={`Edit User — ${editingUser?.name || ""}`}
+        title={`Edit User Î“Ã‡Ã¶ ${editingUser?.name || ""}`}
         subtitle={`Preserves ID (${editingUser?.client_id || editingUser?.id}) and transaction history.`}
       >
         {editForm && (
@@ -593,24 +618,88 @@ export function UsersView({
       <Modal
         open={Boolean(permModalUser)}
         onClose={() => setPermModalUser(null)}
-        title={`Permissions — ${permModalUser?.name || ""}`}
+        title={`Permissions Î“Ã‡Ã¶ ${permModalUser?.name || ""}`}
         subtitle={`Configure module and action permissions for ${permModalUser?.role || ""}`}
       >
         <div className="perm-list">
-          {PERMISSION_KEYS.map((p) => (
-            <label key={p.key} className="perm-check-row">
-              <input
-                type="checkbox"
-                checked={Boolean(permDraft[p.key])}
-                onChange={(e) => setPermDraft({ ...permDraft, [p.key]: e.target.checked })}
-              />
-              <span>{p.label}</span>
-            </label>
-          ))}
+          {PERMISSION_KEYS.map((p) => {
+            const lockedPerm =
+              isPrimaryAdminUser(permModalUser) &&
+              (p.key === "users" || p.key === "settings" || p.key === "dashboard");
+            return (
+              <label key={p.key} className="perm-check-row">
+                <input
+                  type="checkbox"
+                  disabled={lockedPerm}
+                  checked={Boolean(permDraft[p.key])}
+                  onChange={(e) => setPermDraft({ ...permDraft, [p.key]: e.target.checked })}
+                />
+                <span>{p.label}</span>
+              </label>
+            );
+          })}
         </div>
         <button type="button" className="btn primary full" onClick={savePermissions}>
           Save Permissions
         </button>
+      </Modal>
+
+      {/* Status Toggle Confirmation Modal */}
+      <Modal
+        open={Boolean(statusConfirmUser)}
+        onClose={() => setStatusConfirmUser(null)}
+        title={
+          isUserActive(statusConfirmUser)
+            ? `Deactivate ${statusConfirmUser?.name}?`
+            : `Activate ${statusConfirmUser?.name}?`
+        }
+        subtitle="Confirm user account status change"
+      >
+        {statusConfirmUser && (
+          <div>
+            <p className="muted" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 16 }}>
+              {isUserActive(statusConfirmUser)
+                ? `"${statusConfirmUser.name}" will be set to Inactive and will NOT be allowed to log in or use the application. All historical invoices, purchases, and records created by this user will remain preserved.`
+                : `"${statusConfirmUser.name}" will be set to Active and allowed to log in and use BizManager with their configured permissions.`}
+            </p>
+            <div className="actions" style={{ justifyContent: "flex-end" }}>
+              <button type="button" className="btn outline" onClick={() => setStatusConfirmUser(null)}>
+                Cancel
+              </button>
+              <button
+                type="button"
+                className={`btn ${isUserActive(statusConfirmUser) ? "danger" : "success"}`}
+                onClick={confirmStatusToggle}
+              >
+                {isUserActive(statusConfirmUser) ? "Confirm Deactivate" : "Confirm Activate"}
+              </button>
+            </div>
+          </div>
+        )}
+      </Modal>
+
+      {/* Delete User Confirmation Modal */}
+      <Modal
+        open={Boolean(deleteConfirmUser)}
+        onClose={() => setDeleteConfirmUser(null)}
+        title={`Delete ${deleteConfirmUser?.name}?`}
+        subtitle="Consider deactivating instead if you want to retain user entry."
+      >
+        {deleteConfirmUser && (
+          <div>
+            <p className="muted" style={{ fontSize: 12, lineHeight: 1.6, marginBottom: 16 }}>
+              Are you sure you want to remove "{deleteConfirmUser.name}"? Historical invoices and activity logs remain intact, or you can deactivate the user to simply block login access.
+            </p>
+            <div className="actions" style={{ justifyContent: "flex-end" }}>
+              <button type="button" className="btn outline" onClick={() => setDeleteConfirmUser(null)}>
+                Cancel
+              </button>
+              <button type="button" className="btn danger" onClick={confirmDeleteUser}>
+                Confirm Delete
+              </button>
+            </div>
+          </div>
+        )}
       </Modal>
     </>
   );
