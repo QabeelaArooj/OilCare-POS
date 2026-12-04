@@ -34,6 +34,19 @@ const nullIfEmpty = (val) => {
   return s ? s : null;
 };
 
+const parseIsoTimestampOrNull = (val) => {
+  if (!val) return null;
+  const ms = Date.parse(val);
+  return Number.isFinite(ms) ? new Date(ms).toISOString() : null;
+};
+
+const USER_SELECT_SQL = `SELECT id, client_id, name, email, role,
+  CASE WHEN is_active = false OR LOWER(COALESCE(status, 'Active')) = 'inactive' THEN 'Inactive' ELSE 'Active' END AS status,
+  (CASE WHEN is_active = false OR LOWER(COALESCE(status, 'Active')) = 'inactive' THEN false ELSE true END) AS is_active,
+  pin, permissions,
+  to_char(updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at
+  FROM users ORDER BY id ASC`;
+
 // =====================================
 // 0. BOOTSTRAP FETCH (RESTORE / HYDRATE)
 // =====================================
@@ -70,7 +83,7 @@ router.get("/bootstrap", async (req, res) => {
       pool.query("SELECT * FROM invoice_items ORDER BY id ASC"),
       pool.query("SELECT * FROM payments ORDER BY id DESC"),
       pool.query("SELECT * FROM supplier_payments ORDER BY id DESC"),
-      pool.query("SELECT id, client_id, name, email, role, status, is_active, permissions FROM users ORDER BY id ASC"),
+      pool.query(USER_SELECT_SQL),
       pool.query("SELECT * FROM other_income ORDER BY income_date DESC, id DESC"),
       pool.query("SELECT * FROM loans ORDER BY received_date DESC, id DESC"),
       pool.query("SELECT * FROM loan_installments ORDER BY installment_number ASC, id ASC"),
@@ -322,52 +335,87 @@ router.post("/all", async (req, res) => {
       if (!clientId) continue;
 
       const emailVal = nullIfEmpty(item.email);
-      await client.query(
-        `INSERT INTO users
-          (client_id, name, email, role, status, is_active, pin, permissions, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, CURRENT_TIMESTAMP)
-         ON CONFLICT (client_id) WHERE client_id IS NOT NULL
-         DO UPDATE SET
-           name = EXCLUDED.name,
-           email = EXCLUDED.email,
-           role = EXCLUDED.role,
-           status = EXCLUDED.status,
-           is_active = EXCLUDED.is_active,
-           pin = EXCLUDED.pin,
-           permissions = EXCLUDED.permissions,
-           updated_at = CURRENT_TIMESTAMP`,
-        [
-          clientId,
-          item.name.trim(),
-          emailVal,
-          item.role || "User 1",
-          item.status || "Active",
-          (item.status || "Active") === "Active",
-          nullIfEmpty(item.pin),
-          JSON.stringify(item.permissions || {})
-        ]
-      ).catch(async (err) => {
-        // Fallback if unique email constraint collides across old seeded user
-        if (err.code === "23505" && emailVal) {
-          await client.query(
-            `UPDATE users SET client_id = $1, name = $2, role = $3, status = $4,
-              is_active = $5, pin = $6, permissions = $7::jsonb, updated_at = CURRENT_TIMESTAMP
-             WHERE email = $8`,
-            [
-              clientId,
-              item.name.trim(),
-              item.role || "User 1",
-              item.status || "Active",
-              (item.status || "Active") === "Active",
-              nullIfEmpty(item.pin),
-              JSON.stringify(item.permissions || {}),
-              emailVal
-            ]
-          );
-        } else {
-          throw err;
-        }
-      });
+      const isPrimary = clientId === "user-1";
+      const isActive = isPrimary
+        ? true
+        : item.is_active !== false && String(item.status || "Active").toLowerCase() !== "inactive";
+      const statusVal = isActive ? "Active" : "Inactive";
+      const updatedAtIso = parseIsoTimestampOrNull(item.updatedAt || item.updated_at);
+
+      if (updatedAtIso) {
+        await client.query(
+          `INSERT INTO users
+            (client_id, name, email, role, status, is_active, pin, permissions, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, ($9::timestamptz AT TIME ZONE 'UTC'))
+           ON CONFLICT (client_id) WHERE client_id IS NOT NULL
+           DO UPDATE SET
+             name = EXCLUDED.name,
+             email = EXCLUDED.email,
+             role = EXCLUDED.role,
+             status = EXCLUDED.status,
+             is_active = EXCLUDED.is_active,
+             pin = EXCLUDED.pin,
+             permissions = EXCLUDED.permissions,
+             updated_at = EXCLUDED.updated_at
+           WHERE users.updated_at IS NULL OR EXCLUDED.updated_at >= users.updated_at`,
+          [
+            clientId,
+            item.name.trim(),
+            emailVal,
+            item.role || "User 1",
+            statusVal,
+            isActive,
+            nullIfEmpty(item.pin),
+            JSON.stringify(item.permissions || {}),
+            updatedAtIso
+          ]
+        ).catch(async (err) => {
+          // Fallback if unique email constraint collides across old seeded user
+          if (err.code === "23505" && emailVal) {
+            await client.query(
+              `UPDATE users SET client_id = $1, name = $2, role = $3, status = $4,
+                is_active = $5, pin = $6, permissions = $7::jsonb,
+                updated_at = ($8::timestamptz AT TIME ZONE 'UTC')
+               WHERE LOWER(email) = LOWER($9)
+                 AND (updated_at IS NULL OR ($8::timestamptz AT TIME ZONE 'UTC') >= updated_at)`,
+              [
+                clientId,
+                item.name.trim(),
+                item.role || "User 1",
+                statusVal,
+                isActive,
+                nullIfEmpty(item.pin),
+                JSON.stringify(item.permissions || {}),
+                updatedAtIso,
+                emailVal
+              ]
+            );
+          } else {
+            throw err;
+          }
+        });
+      } else {
+        // Unedited seed user: insert only if missing; never overwrite newer cloud changes
+        await client.query(
+          `INSERT INTO users
+            (client_id, name, email, role, status, is_active, pin, permissions, updated_at)
+           VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, NULL)
+           ON CONFLICT (client_id) WHERE client_id IS NOT NULL
+           DO NOTHING`,
+          [
+            clientId,
+            item.name.trim(),
+            emailVal,
+            item.role || "User 1",
+            statusVal,
+            isActive,
+            nullIfEmpty(item.pin),
+            JSON.stringify(item.permissions || {})
+          ]
+        ).catch(async (err) => {
+          if (err.code !== "23505") throw err;
+        });
+      }
 
       counts.users++;
     }
@@ -1246,12 +1294,15 @@ router.post("/all", async (req, res) => {
       counts.notifications++;
     }
 
+    const latestUsersResult = await client.query(USER_SELECT_SQL);
+
     await client.query("COMMIT");
 
     res.json({
       success: true,
       message: "BizManager central sync completed successfully",
-      counts
+      counts,
+      users: latestUsersResult.rows
     });
   } catch (error) {
     if (client) await client.query("ROLLBACK");

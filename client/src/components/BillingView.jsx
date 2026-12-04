@@ -2,6 +2,7 @@ import { useCallback, useMemo, useState } from "react";
 import { BUSINESS_TYPES } from "../config/businessTemplates";
 import { dateOf, money, number, paymentStatus } from "../utils/finance";
 import { buildCompleteInvoiceText, openWhatsAppInvoice, sendSmsInvoice } from "../utils/invoiceShare";
+import { saveInvoiceAsPdf } from "../utils/invoicePdf";
 import { printInvoiceDocument } from "../utils/printTemplate";
 import { CommonTable, Field, Modal, Search, SelectField, Status } from "./UI";
 
@@ -68,6 +69,7 @@ export function BillingView({
 
   // Post-sale / Share / Print Modal
   const [activeInvoiceModal, setActiveInvoiceModal] = useState(null);
+  const [pdfSaving, setPdfSaving] = useState(false);
   const [smsSending, setSmsSending] = useState(false);
   const [smsStatusMsg, setSmsStatusMsg] = useState("");
   const [historySearch, setHistorySearch] = useState("");
@@ -748,6 +750,24 @@ export function BillingView({
                 }}
               >
                 Print Invoice
+              </button>
+              <button
+                type="button"
+                className="btn light"
+                disabled={pdfSaving}
+                onClick={async () => {
+                  setPdfSaving(true);
+                  try {
+                    const res = await saveInvoiceAsPdf(activeInvoiceModal, settings);
+                    flash(`Saved ${res.filename} (${res.pageCount} page${res.pageCount > 1 ? "s" : ""}).`);
+                  } catch (err) {
+                    flash(`Failed to save PDF: ${err?.message || "Unknown error"}`);
+                  } finally {
+                    setPdfSaving(false);
+                  }
+                }}
+              >
+                {pdfSaving ? "Saving PDF..." : "Save as PDF"}
               </button>
               <button
                 type="button"

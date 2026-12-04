@@ -41,11 +41,11 @@ export function Field({
   );
 }
 
-export function SelectField({ label, value, onChange, options, allowEmpty = true }) {
+export function SelectField({ label, value, onChange, options, allowEmpty = true, disabled = false }) {
   return (
     <label className="field">
       <span>{label}</span>
-      <select value={value ?? ""} onChange={(e) => onChange(e.target.value)}>
+      <select value={value ?? ""} disabled={disabled} onChange={(e) => onChange(e.target.value)}>
         {allowEmpty && (
           <option value="">Select {label.replace(" *", "")}</option>
         )}

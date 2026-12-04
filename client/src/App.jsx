@@ -21,6 +21,7 @@ import { clearSyncedQueue, getPendingSync, getSyncMeta, saveSyncMeta } from "./o
 import { useOfflineCollection } from "./useOfflineCollection";
 import { dateOf, getToday, money, number } from "./utils/finance";
 import { API_BASE } from "./utils/invoiceShare";
+import { isAdminRole, isUserActive, mergeSyncedUsers } from "./utils/userHelpers";
 
 const makeId = (prefix) =>
   `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -177,15 +178,19 @@ function App() {
   const [activeUserId, setActiveUserId] = useState(
     () => localStorage.getItem("bizmanager_active_user_id") || ""
   );
+  const [loginUserId, setLoginUserId] = useState(
+    () => localStorage.getItem("bizmanager_active_user_id") || ""
+  );
 
   const activeUser = useMemo(() => {
     const found = users.find((u) => String(u.id) === String(activeUserId));
+    const activeFound = found && isUserActive(found) ? found : null;
     const chosen =
-      found ||
-      users.find((u) => u.role === "Admin / Manager" || u.role === "Admin") ||
-      users[0] ||
+      activeFound ||
+      users.find((u) => isUserActive(u) && isAdminRole(u)) ||
+      users.find((u) => isUserActive(u)) ||
       initialUsers[0];
-    const isRoleAdmin = chosen.role === "Admin / Manager" || chosen.role === "Admin";
+    const isRoleAdmin = isAdminRole(chosen);
     return {
       ...chosen,
       permissions: chosen.permissions || (isRoleAdmin ? fullPermissions() : standardUserPermissions())
@@ -196,6 +201,12 @@ function App() {
     setNotice(msg);
     window.setTimeout(() => setNotice(""), 3500);
   }, []);
+
+  const inactiveSessionBlocked = useMemo(() => {
+    if (!allLoaded || !activeUserId) return false;
+    const matched = users.find((u) => String(u.id) === String(activeUserId));
+    return Boolean(matched && !isUserActive(matched));
+  }, [allLoaded, users, activeUserId]);
 
   // =====================================
   // OFFLINE-FIRST SYNC ENGINE
@@ -282,6 +293,13 @@ function App() {
         throw new Error(result.error || result.message || "Sync failed");
       }
 
+      if (Array.isArray(result.users)) {
+        const { merged, changed } = mergeSyncedUsers(users, result.users);
+        if (changed) {
+          setUsers(merged);
+        }
+      }
+
       if (pendingBefore.length > 0) {
         await clearSyncedQueue(pendingBefore.map((x) => x.id));
       }
@@ -327,6 +345,7 @@ function App() {
     loanInstallments,
     notifications,
     settings,
+    setUsers,
     flash
   ]);
 
@@ -417,14 +436,22 @@ function App() {
   };
 
   const updateProfile = (userId, { name, email }) => {
+    const nowIso = new Date().toISOString();
     setUsers((old) =>
-      old.map((u) => (String(u.id) === String(userId) ? { ...u, name, email } : u))
+      old.map((u) =>
+        String(u.id) === String(userId) ? { ...u, name, email, updatedAt: nowIso } : u
+      )
     );
   };
 
   const switchUser = (user) => {
+    if (!isUserActive(user)) {
+      flash("Inactive users cannot log in or use the application.");
+      return;
+    }
     localStorage.setItem("bizmanager_active_user_id", String(user.id));
     setActiveUserId(String(user.id));
+    setLoginUserId(String(user.id));
     setPage("Dashboard");
     flash(`Switched active session to ${user.name} (${user.role}).`);
   };
@@ -510,7 +537,28 @@ function App() {
 
   function unlockAdmin(e) {
     e.preventDefault();
-    if (pinInput === savedPin) {
+    const targetId = loginUserId || activeUserId;
+    const selectedUser =
+      users.find((u) => String(u.id) === String(targetId)) ||
+      users.find((u) => isUserActive(u) && isAdminRole(u)) ||
+      users.find((u) => isUserActive(u));
+
+    if (selectedUser && !isUserActive(selectedUser)) {
+      setPinError("This account is Inactive. Inactive users cannot log in or use the application.");
+      setPinInput("");
+      return;
+    }
+
+    const expectedPin = selectedUser?.pin ? String(selectedUser.pin) : savedPin;
+    const pinOk =
+      pinInput === expectedPin ||
+      (isAdminRole(selectedUser) && pinInput === savedPin);
+
+    if (pinOk) {
+      if (selectedUser) {
+        localStorage.setItem("bizmanager_active_user_id", String(selectedUser.id));
+        setActiveUserId(String(selectedUser.id));
+      }
       setIsUnlocked(true);
       setPinInput("");
       setPinError("");
@@ -579,16 +627,42 @@ function App() {
     );
   }
 
-  if (!isUnlocked) {
+  if (!isUnlocked || inactiveSessionBlocked) {
     const isFirstTime = !savedPin;
+    const defaultLoginUser =
+      users.find((u) => String(u.id) === String(loginUserId || activeUserId)) ||
+      users.find((u) => isUserActive(u) && isAdminRole(u)) ||
+      users[0];
+    const displayPinError =
+      pinError ||
+      (inactiveSessionBlocked
+        ? "Your user account is inactive. Contact an administrator to reactivate it."
+        : "");
     return (
       <div className="lock-screen">
         <form onSubmit={isFirstTime ? setupAdminPin : unlockAdmin} className="lock-card">
           <div className="lock-logo">BM</div>
           <h2 style={{ marginBottom: 6 }}>BizManager</h2>
           <p className="muted" style={{ marginBottom: 22 }}>
-            {isFirstTime ? "Create your 4-digit Admin PIN" : "Enter your Admin PIN to continue"}
+            {isFirstTime ? "Create your 4-digit Admin PIN" : "Select user and enter PIN to continue"}
           </p>
+          {!isFirstTime && users.length > 0 && (
+            <select
+              className="pin-lock-select"
+              value={String(defaultLoginUser?.id || "")}
+              onChange={(e) => {
+                setLoginUserId(e.target.value);
+                setPinError("");
+              }}
+              aria-label="Select User"
+            >
+              {users.map((u) => (
+                <option key={u.id} value={String(u.id)}>
+                  {u.name} ({u.role}){!isUserActive(u) ? " — Inactive" : ""}
+                </option>
+              ))}
+            </select>
+          )}
           <input
             type="password"
             inputMode="numeric"
@@ -611,7 +685,7 @@ function App() {
               className="pin-lock-input"
             />
           )}
-          {pinError && <p style={{ color: "#dc3545", fontSize: 13 }}>{pinError}</p>}
+          {displayPinError && <p style={{ color: "#dc3545", fontSize: 13 }}>{displayPinError}</p>}
           <button type="submit" className="btn primary full" style={{ padding: 13 }}>
             {isFirstTime ? "Set PIN & Launch BizManager" : "Unlock Software"}
           </button>
