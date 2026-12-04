@@ -5,6 +5,7 @@ require("dotenv").config();
 
 const pool = require("./db");
 const { ensureSchema } = require("./migrations");
+const { requireActiveUser, requirePermission } = require("./middleware/auth");
 const customersRouter = require("./routes/customers");
 const syncRouter = require("./routes/sync");
 const purchasesRouter = require("./routes/purchases");
@@ -41,20 +42,62 @@ app.get("/health", async (req, res) => {
   }
 });
 
-// Core & Extended APIs
-app.use("/api/customers", customersRouter);
+// Core & Extended APIs (protected by active-user authorization)
+app.use("/api/customers", requireActiveUser, customersRouter);
 app.use("/api/sync", syncRouter);
-app.use("/api/purchases", purchasesRouter);
-app.use("/api/products", productsRouter);
-app.use("/api/suppliers", suppliersRouter);
-app.use("/api/expenses", expensesRouter);
-app.use("/api/vehicles", vehiclesRouter);
-app.use("/api/settings", settingsRouter);
-app.use("/api/other-income", otherIncomeRouter);
-app.use("/api/loans", loansRouter);
+app.use("/api/purchases", requireActiveUser, purchasesRouter);
+app.use("/api/products", requireActiveUser, productsRouter);
+app.use("/api/suppliers", requireActiveUser, suppliersRouter);
+app.use("/api/expenses", requireActiveUser, expensesRouter);
+app.use("/api/vehicles", requireActiveUser, vehiclesRouter);
+app.use("/api/settings", requireActiveUser, settingsRouter);
+app.use("/api/other-income", requireActiveUser, otherIncomeRouter);
+app.use("/api/loans", requireActiveUser, loansRouter);
 app.use("/api/users", usersRouter);
-app.use("/api/sms", messagingRouter);
-app.use("/api/print", printBridgeRouter);
+app.use("/api/sms", requireActiveUser, messagingRouter);
+app.use("/api/print", requireActiveUser, printBridgeRouter);
+
+// Permission-protected delete endpoints for transactions
+app.delete("/api/invoices/:clientId", requirePermission("deleteRecords"), async (req, res) => {
+  try {
+    const cid = String(req.params.clientId || "").trim();
+    const inv = await pool.query("SELECT id FROM invoices WHERE client_id = $1 LIMIT 1", [cid]);
+    if (inv.rows.length) {
+      const id = inv.rows[0].id;
+      await pool.query("DELETE FROM payments WHERE invoice_id = $1", [id]);
+      await pool.query("DELETE FROM invoice_items WHERE invoice_id = $1", [id]);
+      await pool.query("DELETE FROM invoices WHERE id = $1", [id]);
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.delete("/api/purchases/:clientId", requirePermission("deleteRecords"), async (req, res) => {
+  try {
+    const cid = String(req.params.clientId || "").trim();
+    const pur = await pool.query("SELECT id FROM purchases WHERE client_id = $1 LIMIT 1", [cid]);
+    if (pur.rows.length) {
+      const id = pur.rows[0].id;
+      await pool.query("DELETE FROM supplier_payments WHERE purchase_id = $1", [id]);
+      await pool.query("DELETE FROM purchase_items WHERE purchase_id = $1", [id]);
+      await pool.query("DELETE FROM purchases WHERE id = $1", [id]);
+    }
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
+
+app.delete("/api/expenses/:clientId", requirePermission("deleteRecords"), async (req, res) => {
+  try {
+    await pool.query("DELETE FROM expenses WHERE client_id = $1", [String(req.params.clientId || "").trim()]);
+    res.json({ success: true });
+  } catch (err) {
+    res.status(500).json({ success: false, message: err.message });
+  }
+});
 
 // Protected manual email-backup endpoint.
 app.post("/api/backup/run", async (req, res) => {

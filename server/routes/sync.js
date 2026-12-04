@@ -1,6 +1,7 @@
 const express = require("express");
 const router = express.Router();
 const pool = require("../db");
+const { requireActiveUser } = require("../middleware/auth");
 
 // =====================================
 // HELPERS
@@ -70,7 +71,7 @@ router.get("/bootstrap", async (req, res) => {
       pool.query("SELECT * FROM invoice_items ORDER BY id ASC"),
       pool.query("SELECT * FROM payments ORDER BY id DESC"),
       pool.query("SELECT * FROM supplier_payments ORDER BY id DESC"),
-      pool.query("SELECT id, client_id, name, email, role, status, is_active, permissions FROM users ORDER BY id ASC"),
+      pool.query("SELECT id, client_id, name, username, email, role, status, is_active, permissions FROM users ORDER BY id ASC"),
       pool.query("SELECT * FROM other_income ORDER BY income_date DESC, id DESC"),
       pool.query("SELECT * FROM loans ORDER BY received_date DESC, id DESC"),
       pool.query("SELECT * FROM loan_installments ORDER BY installment_number ASC, id ASC"),
@@ -188,7 +189,7 @@ router.post("/customers", async (req, res) => {
 // 2. CENTRAL SYNC
 // =====================================
 
-router.post("/all", async (req, res) => {
+router.post("/all", requireActiveUser, async (req, res) => {
   let client;
 
   try {
@@ -322,13 +323,16 @@ router.post("/all", async (req, res) => {
       if (!clientId) continue;
 
       const emailVal = nullIfEmpty(item.email);
+      const usernameVal = nullIfEmpty(item.username);
+      const statusVal = item.status === "Inactive" ? "Inactive" : "Active";
       await client.query(
         `INSERT INTO users
-          (client_id, name, email, role, status, is_active, pin, permissions, updated_at)
-         VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, CURRENT_TIMESTAMP)
+          (client_id, name, username, email, role, status, is_active, pin, permissions, updated_at)
+         VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, CURRENT_TIMESTAMP)
          ON CONFLICT (client_id) WHERE client_id IS NOT NULL
          DO UPDATE SET
            name = EXCLUDED.name,
+           username = EXCLUDED.username,
            email = EXCLUDED.email,
            role = EXCLUDED.role,
            status = EXCLUDED.status,
@@ -339,10 +343,11 @@ router.post("/all", async (req, res) => {
         [
           clientId,
           item.name.trim(),
+          usernameVal,
           emailVal,
           item.role || "User 1",
-          item.status || "Active",
-          (item.status || "Active") === "Active",
+          statusVal,
+          statusVal === "Active",
           nullIfEmpty(item.pin),
           JSON.stringify(item.permissions || {})
         ]
@@ -350,15 +355,16 @@ router.post("/all", async (req, res) => {
         // Fallback if unique email constraint collides across old seeded user
         if (err.code === "23505" && emailVal) {
           await client.query(
-            `UPDATE users SET client_id = $1, name = $2, role = $3, status = $4,
-              is_active = $5, pin = $6, permissions = $7::jsonb, updated_at = CURRENT_TIMESTAMP
-             WHERE email = $8`,
+            `UPDATE users SET client_id = $1, name = $2, username = $3, role = $4, status = $5,
+              is_active = $6, pin = $7, permissions = $8::jsonb, updated_at = CURRENT_TIMESTAMP
+             WHERE email = $9`,
             [
               clientId,
               item.name.trim(),
+              usernameVal,
               item.role || "User 1",
-              item.status || "Active",
-              (item.status || "Active") === "Active",
+              statusVal,
+              statusVal === "Active",
               nullIfEmpty(item.pin),
               JSON.stringify(item.permissions || {}),
               emailVal
@@ -607,38 +613,48 @@ router.post("/all", async (req, res) => {
     // =====================================
 
     for (const item of purchases) {
-      if (typeof item.product !== "string" || !item.product.trim()) {
+      const isHistorical = Boolean(item.isHistorical || item.is_historical);
+      const productLabel = String(item.product || item.description || (isHistorical ? "Previous Supplier Bill" : "")).trim();
+      if (!productLabel) {
         continue;
       }
 
       const purchaseId = getClientId(item);
       if (!purchaseId) continue;
 
-      const quantity = Number(item.qty);
-      const cost = Number(item.cost);
+      const quantity = Math.max(1, Number(item.qty || 1));
+      const total = item.total_amount !== undefined && Number.isFinite(Number(item.total_amount))
+        ? Number(item.total_amount)
+        : quantity * Number(item.cost || 0);
+      const cost = Number(item.cost ?? (total / quantity)) || 0;
 
-      if (!Number.isFinite(quantity) || quantity <= 0 || !Number.isFinite(cost) || cost < 0) {
+      if (!Number.isFinite(total) || total < 0) {
         continue;
       }
 
-      const total = quantity * cost;
       const productClientId = String(item.product_client_id || "").trim();
 
-      let productResult;
-      if (productClientId) {
+      let productResult = { rows: [] };
+      if (!isHistorical) {
+        if (productClientId) {
+          productResult = await client.query(
+            `SELECT id FROM products WHERE client_id = $1 LIMIT 2`,
+            [productClientId]
+          );
+        } else {
+          productResult = await client.query(
+            `SELECT id FROM products WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 2`,
+            [productLabel]
+          );
+        }
+        if (productResult.rows.length !== 1) continue;
+      } else if (productClientId) {
         productResult = await client.query(
-          `SELECT id FROM products WHERE client_id = $1 LIMIT 2`,
+          `SELECT id FROM products WHERE client_id = $1 LIMIT 1`,
           [productClientId]
         );
-      } else {
-        productResult = await client.query(
-          `SELECT id FROM products WHERE LOWER(TRIM(name)) = LOWER(TRIM($1)) LIMIT 2`,
-          [item.product.trim()]
-        );
       }
-
-      if (productResult.rows.length !== 1) continue;
-      const productId = productResult.rows[0].id;
+      const productId = productResult.rows[0]?.id || null;
 
       let supplierId = null;
       if (typeof item.supplier === "string" && item.supplier.trim() && item.supplier.trim() !== "-") {
@@ -680,7 +696,9 @@ router.post("/all", async (req, res) => {
         `INSERT INTO purchases
           (client_id, supplier_id, invoice_number,
            purchase_date, total_amount, paid_amount,
-           initial_paid_amount, payment_method, payment_status, created_by_id, created_by_name, notes)
+           initial_paid_amount, payment_method, payment_status,
+           created_by_id, created_by_name, notes,
+           is_historical, product_name, quantity, unit_cost, purchase_type)
          VALUES (
            $1, $2, $3,
            COALESCE($4::date, CURRENT_DATE),
@@ -689,7 +707,8 @@ router.post("/all", async (req, res) => {
            COALESCE($7, 0),
            $8,
            COALESCE($9, 'Unpaid'),
-           $10, $11, $12
+           $10, $11, $12,
+           $13, $14, $15, $16, $17
          )
          ON CONFLICT (client_id) WHERE client_id IS NOT NULL
          DO UPDATE SET
@@ -709,7 +728,13 @@ router.post("/all", async (req, res) => {
            payment_status = CASE
              WHEN $9::text IS NULL THEN purchases.payment_status
              ELSE EXCLUDED.payment_status
-           END
+           END,
+           notes = EXCLUDED.notes,
+           is_historical = EXCLUDED.is_historical,
+           product_name = EXCLUDED.product_name,
+           quantity = EXCLUDED.quantity,
+           unit_cost = EXCLUDED.unit_cost,
+           purchase_type = EXCLUDED.purchase_type
          RETURNING id`,
         [
           purchaseId,
@@ -723,27 +748,34 @@ router.post("/all", async (req, res) => {
           paymentStatus,
           item.createdById ? String(item.createdById) : null,
           nullIfEmpty(item.createdByName),
-          nullIfEmpty(item.notes)
+          nullIfEmpty(item.notes),
+          isHistorical,
+          productLabel,
+          quantity,
+          cost,
+          item.purchaseType || item.purchase_type || (paidAmount === 0 ? "Credit" : paidAmount < total ? "Partial" : "Cash")
         ]
       );
 
       const dbPurchaseId = purchaseResult.rows[0].id;
       syncedPurchaseIds.set(purchaseId, dbPurchaseId);
 
-      const purchaseItemClientId = `${purchaseId}:item`;
-      await client.query(
-        `INSERT INTO purchase_items
-          (client_id, purchase_id, product_id, quantity, unit_price, total_price)
-         VALUES ($1, $2, $3, $4, $5, $6)
-         ON CONFLICT (client_id) WHERE client_id IS NOT NULL
-         DO UPDATE SET
-           purchase_id = EXCLUDED.purchase_id,
-           product_id = EXCLUDED.product_id,
-           quantity = EXCLUDED.quantity,
-           unit_price = EXCLUDED.unit_price,
-           total_price = EXCLUDED.total_price`,
-        [purchaseItemClientId, dbPurchaseId, productId, Math.round(quantity), cost, total]
-      );
+      if (productId) {
+        const purchaseItemClientId = `${purchaseId}:item`;
+        await client.query(
+          `INSERT INTO purchase_items
+            (client_id, purchase_id, product_id, quantity, unit_price, total_price)
+           VALUES ($1, $2, $3, $4, $5, $6)
+           ON CONFLICT (client_id) WHERE client_id IS NOT NULL
+           DO UPDATE SET
+             purchase_id = EXCLUDED.purchase_id,
+             product_id = EXCLUDED.product_id,
+             quantity = EXCLUDED.quantity,
+             unit_price = EXCLUDED.unit_price,
+             total_price = EXCLUDED.total_price`,
+          [purchaseItemClientId, dbPurchaseId, productId, Math.round(quantity), cost, total]
+        );
+      }
 
       counts.purchases++;
     }
@@ -815,18 +847,23 @@ router.post("/all", async (req, res) => {
 
       const paymentStatus = getPaymentStatus(paidAmount, totalAmount);
 
+      const isHistorical = Boolean(item.isHistorical || item.is_historical);
+      const saleType = item.saleType || item.sale_type || (paidAmount <= 0 ? "Credit" : paidAmount < totalAmount ? "Partial" : "Cash");
+
       const invoiceResult = await client.query(
         `INSERT INTO invoices
           (client_id, invoice_number, customer_id, vehicle_id,
            invoice_date, subtotal, discount, tax,
            total_amount, paid_amount, payment_status,
            payment_method, service_type, mileage, next_oil_change,
-           vehicle_reg, created_by_id, created_by_name, status, notes, extra_fields)
+           vehicle_reg, created_by_id, created_by_name, status, notes, extra_fields,
+           is_historical, sale_type)
          VALUES (
            $1, $2, $3, $4,
            COALESCE($5::timestamp, CURRENT_TIMESTAMP),
            $6, $7, $8, $9, $10, $11,
-           $12, $13, $14, $15, $16, $17, $18, $19, $20, $21::jsonb
+           $12, $13, $14, $15, $16, $17, $18, $19, $20, $21::jsonb,
+           $22, $23
          )
          ON CONFLICT (client_id) WHERE client_id IS NOT NULL
          DO UPDATE SET
@@ -847,7 +884,9 @@ router.post("/all", async (req, res) => {
            vehicle_reg = EXCLUDED.vehicle_reg,
            status = EXCLUDED.status,
            notes = EXCLUDED.notes,
-           extra_fields = EXCLUDED.extra_fields
+           extra_fields = EXCLUDED.extra_fields,
+           is_historical = EXCLUDED.is_historical,
+           sale_type = EXCLUDED.sale_type
          RETURNING id`,
         [
           invoiceClientId,
@@ -870,7 +909,9 @@ router.post("/all", async (req, res) => {
           nullIfEmpty(item.createdByName),
           item.status || "Approved",
           nullIfEmpty(item.notes),
-          JSON.stringify(item.extraFields || {})
+          JSON.stringify(item.extraFields || {}),
+          isHistorical,
+          saleType
         ]
       );
 

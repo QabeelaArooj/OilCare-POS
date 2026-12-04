@@ -1,6 +1,6 @@
+
 import { useMemo, useState } from "react";
 import {
-  buildChartBuckets,
   computeFinancialSnapshot,
   dateOf,
   isDateInRange,
@@ -21,6 +21,7 @@ export function DashboardView({
   loanInstallments,
   users,
   activeUser,
+  onSwitchUser,
   notifications,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
@@ -34,18 +35,16 @@ export function DashboardView({
     activeUser?.role === "Admin" ||
     activeUser?.permissions?.approveInvoices;
 
-  // Graph & Pie Chart Date Filter
-  const [graphFilter, setGraphFilter] = useState("This Year");
-  const [graphFrom, setGraphFrom] = useState("");
-  const [graphTo, setGraphTo] = useState("");
+  // Independent filters for both charts
+  const [salesGraphFilter, setSalesGraphFilter] = useState("This Month");
+  const [pieFilter, setPieFilter] = useState("This Year");
 
-  // Pie Chart / Card Drill-down Modal state
-  const [drillMode, setDrillMode] = useState(null); // "Sales" | "Purchases" | "Expenses" | "Profit" | "OtherIncome" | null
+  // Drill-down modal state
+  const [drillMode, setDrillMode] = useState(null);
   const [drillFilter, setDrillFilter] = useState("This Year");
   const [drillFrom, setDrillFrom] = useState("");
   const [drillTo, setDrillTo] = useState("");
 
-  // Live all-time balance cards + period graph snapshot
   const snapshot = useMemo(
     () =>
       computeFinancialSnapshot({
@@ -58,9 +57,7 @@ export function DashboardView({
         otherIncome,
         loans,
         loanInstallments,
-        dateFilter: graphFilter,
-        customFrom: graphFrom,
-        customTo: graphTo
+        dateFilter: pieFilter
       }),
     [
       products,
@@ -72,13 +69,10 @@ export function DashboardView({
       otherIncome,
       loans,
       loanInstallments,
-      graphFilter,
-      graphFrom,
-      graphTo
+      pieFilter
     ]
   );
 
-  // Separate snapshot for Drill-down modal so its Date Filter works independently
   const drillSnapshot = useMemo(
     () =>
       computeFinancialSnapshot({
@@ -111,38 +105,33 @@ export function DashboardView({
     ]
   );
 
-  const buckets = useMemo(
-    () =>
-      buildChartBuckets({
-        invoices,
-        purchases,
-        expenses,
-        products,
-        otherIncome,
-        dateFilter: graphFilter,
-        customFrom: graphFrom,
-        customTo: graphTo
-      }),
-    [invoices, purchases, expenses, products, otherIncome, graphFilter, graphFrom, graphTo]
-  );
-
-  const maxBucketVal = Math.max(
-    1,
-    ...buckets.flatMap((b) => [b.sales, b.purchases, b.expenses, Math.max(0, b.profit)])
-  );
-
   const openDrill = (mode) => {
-    setDrillFilter(graphFilter);
-    setDrillFrom(graphFrom);
-    setDrillTo(graphTo);
+    setDrillFilter(pieFilter);
+    setDrillFrom("");
+    setDrillTo("");
     setDrillMode(mode);
   };
 
-  // Interactive Pie Chart geometry (4 slices: Sales, Purchases, Expenses, Profit/Loss)
+  // Pie chart data
   const pieEntries = [
-    { key: "Sales", label: "Sales", value: Math.max(0, snapshot.periodSales), color: "#2d78ee" },
-    { key: "Purchases", label: "Purchases", value: Math.max(0, snapshot.periodPurchases), color: "#f2b34f" },
-    { key: "Expenses", label: "Expenses", value: Math.max(0, snapshot.periodExpenses), color: "#a78bfa" },
+    {
+      key: "Sales",
+      label: "Sales",
+      value: Math.max(0, snapshot.periodSales),
+      color: "#2d78ee"
+    },
+    {
+      key: "Purchases",
+      label: "Purchases",
+      value: Math.max(0, snapshot.periodPurchases),
+      color: "#f2b34f"
+    },
+    {
+      key: "Expenses",
+      label: "Expenses",
+      value: Math.max(0, snapshot.periodExpenses),
+      color: "#a78bfa"
+    },
     {
       key: "Profit",
       label: snapshot.netProfit >= 0 ? "Profit" : "Loss",
@@ -151,6 +140,7 @@ export function DashboardView({
       color: snapshot.netProfit >= 0 ? "#22b98a" : "#ef4444"
     }
   ];
+
   const pieTotal = pieEntries.reduce((s, e) => s + e.value, 0);
 
   const svgSlices = (() => {
@@ -182,6 +172,103 @@ export function DashboardView({
     });
   })();
 
+  // Sales graph data
+  const salesSeries = useMemo(() => {
+    const now = new Date();
+    const year = now.getFullYear();
+    const month = now.getMonth();
+    const quarterStartMonth = Math.floor(month / 3) * 3;
+    let buckets = [];
+
+    if (salesGraphFilter === "This Month") {
+      const daysInMonth = new Date(year, month + 1, 0).getDate();
+
+      buckets = Array.from({ length: daysInMonth }, (_, index) => {
+        const day = index + 1;
+        const date = `${year}-${String(month + 1).padStart(2, "0")}-${String(day).padStart(2, "0")}`;
+
+        return {
+          key: date,
+          label: String(day),
+          from: date,
+          to: date,
+          sales: 0,
+          count: 0
+        };
+      });
+    } else {
+      const startMonth =
+        salesGraphFilter === "This Quarter" ? quarterStartMonth : 0;
+
+      const monthCount =
+        salesGraphFilter === "This Quarter" ? 3 : 12;
+
+      const monthNames = [
+        "Jan", "Feb", "Mar", "Apr", "May", "Jun",
+        "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"
+      ];
+
+      buckets = Array.from({ length: monthCount }, (_, index) => {
+        const m = startMonth + index;
+        const from = `${year}-${String(m + 1).padStart(2, "0")}-01`;
+        const lastDay = new Date(year, m + 1, 0).getDate();
+        const to = `${year}-${String(m + 1).padStart(2, "0")}-${String(lastDay).padStart(2, "0")}`;
+
+        return {
+          key: from,
+          label: monthNames[m],
+          from,
+          to,
+          sales: 0,
+          count: 0
+        };
+      });
+    }
+
+    invoices
+      .filter(
+        (invoice) =>
+          invoice.status !== "Draft" &&
+          invoice.status !== "Rejected" &&
+          !invoice.isHistorical &&
+          !invoice.is_historical
+      )
+      .forEach((invoice) => {
+        const invoiceDate = dateOf(invoice.date || invoice.invoice_date);
+
+        const bucket = buckets.find(
+          (item) =>
+            invoiceDate &&
+            invoiceDate >= item.from &&
+            invoiceDate <= item.to
+        );
+
+        if (bucket) {
+          bucket.sales += number(invoice.total ?? invoice.total_amount);
+          bucket.count += 1;
+        }
+      });
+
+    return buckets;
+  }, [invoices, salesGraphFilter]);
+
+  const maxSalesBar = Math.max(
+    1,
+    ...salesSeries.map((bucket) => bucket.sales)
+  );
+
+  const totalSalesSeries = salesSeries.reduce(
+    (sum, bucket) => sum + bucket.sales,
+    0
+  );
+
+  const activeUsersList = users.filter(
+    (u) =>
+      u &&
+      u.is_active !== false &&
+      String(u.status || "Active").toLowerCase() !== "inactive"
+  );
+
   const unreadCount = notifications.filter((n) => !n.isRead).length;
 
   return (
@@ -189,30 +276,91 @@ export function DashboardView({
       {/* Welcome & Quick Actions */}
       <div className="welcome">
         <div>
-          <p className="eyebrow">BUSINESS OVERVIEW · {settings?.businessType?.toUpperCase()}</p>
-          <h2>Welcome back, {activeUser?.name || "Admin"} 👋</h2>
-          <p>Live financial position, cash flow, multi-user activity, and analytics at a glance.</p>
+          <p className="eyebrow">
+            BUSINESS OVERVIEW · {settings?.businessType?.toUpperCase()}
+          </p>
+          <h2>Welcome Back, {activeUser?.name || "Admin"} 👋</h2>
+          <p>
+            Live financial position, cash flow, multi-user activity, and
+            analytics at a glance.
+          </p>
         </div>
+
         <div className="dashboard-actions">
-          <button type="button" className="btn purchase-action" onClick={() => onNavigate("Stock / Inventory")}>
+          <button
+            type="button"
+            className="btn purchase-action"
+            onClick={() => onNavigate("Stock / Inventory")}
+          >
             ＋ Add Item
           </button>
-          <button type="button" className="btn sale-action" onClick={() => onNavigate("Sales / Billing")}>
+
+          <button
+            type="button"
+            className="btn sale-action"
+            onClick={() => onNavigate("Sales / Billing")}
+          >
             ＋ Add Sale
           </button>
-          <button type="button" className="btn primary" onClick={() => onNavigate("Purchases")}>
+
+          <button
+            type="button"
+            className="btn primary"
+            onClick={() => onNavigate("Purchases")}
+          >
             ＋ Add Purchase
           </button>
-          <button type="button" className="btn light" onClick={() => onNavigate("Other Income")}>
+
+          <button
+            type="button"
+            className="btn light"
+            onClick={() => onNavigate("Other Income")}
+          >
             ＋ Other Income
           </button>
-          <button type="button" className="btn outline" onClick={() => onNavigate("Loan Management")}>
+
+          <button
+            type="button"
+            className="btn outline"
+            onClick={() => onNavigate("Loan Management")}
+          >
             ＋ Loans
           </button>
         </div>
       </div>
 
-      {/* 5 Financial Cards in One Single Horizontal Row */}
+      {/* Active User Switcher */}
+      {activeUsersList.length > 0 && (
+        <div className="dashboard-user-cards">
+          {activeUsersList.map((u) => {
+            const isSelected = String(u.id) === String(activeUser?.id);
+
+            return (
+              <button
+                type="button"
+                key={u.id}
+                className={`dashboard-user-card ${isSelected ? "selected" : ""}`}
+                onClick={() => !isSelected && onSwitchUser(u)}
+              >
+                <span className="dash-user-avatar">
+                  {(u.name || "U").charAt(0).toUpperCase()}
+                </span>
+
+                <div className="dash-user-meta">
+                  <b>{u.name}</b>
+                  <small>{u.role}</small>
+                </div>
+
+                <span className={`dash-user-badge ${isSelected ? "active" : ""}`}>
+                  {isSelected ? "Active" : "Switch"}
+                </span>
+              </button>
+            );
+          })}
+        </div>
+      )}
+
+      {/* Five Financial Cards */}
       <div className="stats dashboard-stats five-cards-row">
         <Stat
           label="Payables"
@@ -222,6 +370,7 @@ export function DashboardView({
           foot="Owed to suppliers"
           onClick={() => onNavigate("Purchases")}
         />
+
         <Stat
           label="Receivables"
           value={money(snapshot.receivables, cur)}
@@ -230,6 +379,7 @@ export function DashboardView({
           foot="Owed by customers"
           onClick={() => onNavigate("Accounts")}
         />
+
         <Stat
           label="Stock Value"
           value={money(snapshot.stockValue, cur)}
@@ -238,6 +388,7 @@ export function DashboardView({
           foot="Qty × purchase cost"
           onClick={() => onNavigate("Stock / Inventory")}
         />
+
         <Stat
           label="Cash in Hand"
           value={money(snapshot.cashInHand, cur)}
@@ -246,6 +397,7 @@ export function DashboardView({
           foot="Live available cash"
           onClick={() => onNavigate("Reports")}
         />
+
         <Stat
           label="Loans / Liabilities"
           value={money(snapshot.loansLiability, cur)}
@@ -256,105 +408,129 @@ export function DashboardView({
         />
       </div>
 
-      {/* Filter Bar for Graph & Pie Chart */}
-      <div className="panel compact-panel">
-        <div className="panel-head" style={{ marginBottom: 0 }}>
-          <div>
-            <h3>Financial Period Filter</h3>
-            <p>Filters the financial graph, pie chart, and period summary below</p>
-          </div>
-          <DateFilterBar
-            filter={graphFilter}
-            setFilter={setGraphFilter}
-            customFrom={graphFrom}
-            setCustomFrom={setGraphFrom}
-            customTo={graphTo}
-            setCustomTo={setGraphTo}
-          />
-        </div>
-      </div>
+      {/* Both Charts in One Horizontal Row */}
+      <div className="dashboard-grid dashboard-charts-row">
 
-      {/* Graph & Interactive Pie Chart */}
-      <div className="dashboard-grid">
+        {/* Sales Performance Graph - Left */}
         <section className="panel">
-          <div className="panel-head">
+          <div className="panel-head" style={{ flexWrap: "wrap" }}>
             <div>
-              <h3>Financial Performance Graph</h3>
-              <p>Sales, Purchases, Expenses & Business Profit ({graphFilter})</p>
+              <h3>Sales Performance Graph ({salesGraphFilter})</h3>
+              <p>
+                Independent sales trend excluding historical imported bills
+                · Total: <b>{money(totalSalesSeries, cur)}</b>
+              </p>
             </div>
-            <div className="graph-mini-legend">
-              <span><i className="dot" style={{ background: "#2d78ee" }} /> Sales</span>
-              <span><i className="dot" style={{ background: "#f2b34f" }} /> Purchases</span>
-              <span><i className="dot" style={{ background: "#a78bfa" }} /> Expenses</span>
-              <span><i className="dot" style={{ background: "#22b98a" }} /> Profit</span>
+
+            <div className="tabs-bar" style={{ marginBottom: 0 }}>
+              {["This Month", "This Quarter", "This Year"].map((mode) => (
+                <button
+                  key={mode}
+                  type="button"
+                  className={`tab-pill ${salesGraphFilter === mode ? "active" : ""}`}
+                  onClick={() => setSalesGraphFilter(mode)}
+                >
+                  {mode}
+                </button>
+              ))}
             </div>
           </div>
 
-          <div className="chart-bars multi-chart-bars">
-            {buckets.length === 0 ? (
-              <div className="empty" style={{ width: "100%" }}>No activity recorded in this period.</div>
-            ) : (
-              buckets.map((b) => (
-                <div className="bar-col" key={b.key} title={`${b.label}: Sales ${money(b.sales, cur)} | Purchases ${money(b.purchases, cur)} | Expenses ${money(b.expenses, cur)} | Profit ${money(b.profit, cur)}`}>
-                  <div className="grouped-bars">
-                    <div className="g-bar sales" style={{ height: `${b.sales > 0 ? Math.max(6, (b.sales / maxBucketVal) * 100) : 2}%` }} />
-                    <div className="g-bar purchases" style={{ height: `${b.purchases > 0 ? Math.max(6, (b.purchases / maxBucketVal) * 100) : 2}%` }} />
-                    <div className="g-bar expenses" style={{ height: `${b.expenses > 0 ? Math.max(6, (b.expenses / maxBucketVal) * 100) : 2}%` }} />
-                    <div
-                      className="g-bar profit"
-                      style={{
-                        background: b.profit >= 0 ? "#22b98a" : "#ef4444",
-                        height: `${Math.abs(b.profit) > 0 ? Math.max(6, (Math.abs(b.profit) / maxBucketVal) * 100) : 2}%`
-                      }}
-                    />
-                  </div>
-                  <small>{b.label}</small>
-                </div>
-              ))
-            )}
+          <div className="chart-bars">
+            {salesSeries.map((b) => (
+              <div
+                className="bar-col"
+                key={b.key}
+                title={`${b.label}: ${money(b.sales, cur)} (${b.count} invoices)`}
+              >
+                <div
+                  className="g-bar sales"
+                  style={{
+                    width: "min(28px, 70%)",
+                    height: `${b.sales > 0 ? Math.max(7, (b.sales / maxSalesBar) * 100) : 3}%`
+                  }}
+                />
+                <small>{b.label}</small>
+              </div>
+            ))}
           </div>
-          <p className="chart-empty-note">
-            Sales: <b>{money(snapshot.periodSales, cur)}</b> · Purchases: <b>{money(snapshot.periodPurchases, cur)}</b> · Expenses: <b>{money(snapshot.periodExpenses, cur)}</b> · Net Business Profit: <b style={{ color: snapshot.netProfit >= 0 ? "#168553" : "#c34b47" }}>{money(snapshot.netProfit, cur)}</b>
-          </p>
         </section>
 
+        {/* Business Breakdown Pie Chart - Right */}
         <section className="panel sales-breakdown-panel">
-          <div className="panel-head">
+          <div className="panel-head" style={{ flexWrap: "wrap" }}>
             <div>
               <h3>Business Breakdown (Click Slice)</h3>
               <p>Click any category to open detailed records</p>
             </div>
-            <button type="button" className="btn light small" onClick={() => openDrill("OtherIncome")}>
+
+            <div className="tabs-bar" style={{ marginBottom: 0 }}>
+              {["This Month", "This Quarter", "This Year"].map((period) => (
+                <button
+                  key={period}
+                  type="button"
+                  className={`tab-pill ${pieFilter === period ? "active" : ""}`}
+                  onClick={() => setPieFilter(period)}
+                >
+                  {period}
+                </button>
+              ))}
+            </div>
+
+            <button
+              type="button"
+              className="btn light small"
+              onClick={() => openDrill("OtherIncome")}
+            >
               Other Income
             </button>
           </div>
+
           <div className="donut-area">
             <div className="svg-donut-wrap">
-              <svg width="150" height="150" viewBox="0 0 150 150" className="svg-donut">
-                {svgSlices.map((s) => (
+              <svg
+                width="150"
+                height="150"
+                viewBox="0 0 150 150"
+                className="svg-donut"
+              >
+                {svgSlices.map((slice) => (
                   <circle
-                    key={s.key}
+                    key={slice.key}
                     cx="75"
                     cy="75"
                     r="54"
                     fill="transparent"
-                    stroke={s.color}
+                    stroke={slice.color}
                     strokeWidth="22"
-                    strokeDasharray={s.dashArray}
-                    strokeDashoffset={s.dashOffset}
+                    strokeDasharray={slice.dashArray}
+                    strokeDashoffset={slice.dashOffset}
                     transform="rotate(-90 75 75)"
-                    style={{ cursor: s.key === "empty" ? "default" : "pointer" }}
-                    onClick={() => s.key !== "empty" && openDrill(s.key)}
+                    style={{
+                      cursor: slice.key === "empty" ? "default" : "pointer"
+                    }}
+                    onClick={() =>
+                      slice.key !== "empty" && openDrill(slice.key)
+                    }
                   >
-                    <title>{s.label}: {money(s.rawValue ?? s.value, cur)}</title>
+                    <title>
+                      {slice.label}: {money(slice.rawValue ?? slice.value, cur)}
+                    </title>
                   </circle>
                 ))}
               </svg>
+
               <div className="svg-donut-center">
-                <b style={{ color: snapshot.netProfit >= 0 ? "#168553" : "#c34b47" }}>
+                <b
+                  style={{
+                    color: snapshot.netProfit >= 0 ? "#168553" : "#c34b47"
+                  }}
+                >
                   {money(snapshot.netProfit, cur)}
                 </b>
-                <small>{snapshot.netProfit >= 0 ? "Net Profit" : "Net Loss"}</small>
+                <small>
+                  {snapshot.netProfit >= 0 ? "Net Profit" : "Net Loss"}
+                </small>
               </div>
             </div>
 
@@ -376,24 +552,42 @@ export function DashboardView({
         </section>
       </div>
 
-      {/* Multi-User Activity & Notifications Section */}
+      {/* User Activity & Notifications */}
       <section className="panel">
         <div className="panel-head">
           <div>
             <h3>
-              🔔 User Activity & Notifications {unreadCount > 0 && <span className="pill">{unreadCount} Unread</span>}
+              🔔 User Activity & Notifications{" "}
+              {unreadCount > 0 && <span className="pill">{unreadCount} Unread</span>}
             </h3>
-            <p>{isAdmin ? "Real-time activity across all users — click View Details to open the record" : "Your recent activity"}</p>
+            <p>
+              {isAdmin
+                ? "Real-time activity across all users — click View Details to open the record"
+                : "Your recent activity"}
+            </p>
           </div>
+
           {unreadCount > 0 && (
-            <button type="button" className="btn light small" onClick={onMarkAllNotificationsRead}>
+            <button
+              type="button"
+              className="btn light small"
+              onClick={onMarkAllNotificationsRead}
+            >
               Mark All Read
             </button>
           )}
         </div>
 
         <CommonTable
-          headers={["Status", "User", "Activity", "Record #", "Date & Time", "Amount", "Action"]}
+          headers={[
+            "Status",
+            "User",
+            "Activity",
+            "Record #",
+            "Date & Time",
+            "Amount",
+            "Action"
+          ]}
           rows={notifications.slice(0, 15)}
           emptyText="No user activities recorded yet."
           renderRow={(n) => (
@@ -425,17 +619,23 @@ export function DashboardView({
         />
       </section>
 
-      {/* User-wise Summary Table */}
+      {/* Team & User-Wise Overview */}
       <section className="panel">
         <div className="panel-head">
           <div>
             <h3>👥 Team & User-Wise Overview</h3>
             <p>Active business users and their roles</p>
           </div>
-          <button type="button" className="btn light" onClick={() => onNavigate("Users & Approvals")}>
+
+          <button
+            type="button"
+            className="btn light"
+            onClick={() => onNavigate("Users & Approvals")}
+          >
             Manage Users
           </button>
         </div>
+
         <CommonTable
           headers={["Name", "Email", "Role", "Status"]}
           rows={users}
@@ -450,7 +650,7 @@ export function DashboardView({
         />
       </section>
 
-      {/* Pie Chart Interactive Drill-Down Modal */}
+      {/* Interactive Drill-Down Modal */}
       <Modal
         open={Boolean(drillMode)}
         onClose={() => setDrillMode(null)}
@@ -477,6 +677,7 @@ export function DashboardView({
               </button>
             ))}
           </div>
+
           <DateFilterBar
             filter={drillFilter}
             setFilter={setDrillFilter}
@@ -489,7 +690,15 @@ export function DashboardView({
 
         {drillMode === "Sales" && (
           <CommonTable
-            headers={["Invoice #", "Date", "Customer", "Method", "Total", "Paid", "Status"]}
+            headers={[
+              "Invoice #",
+              "Date",
+              "Customer",
+              "Method",
+              "Total",
+              "Paid",
+              "Status"
+            ]}
             rows={drillSnapshot.periodInvoices}
             renderRow={(inv) => (
               <tr key={inv.id}>
@@ -507,10 +716,20 @@ export function DashboardView({
 
         {drillMode === "Purchases" && (
           <CommonTable
-            headers={["Date", "Supplier", "Product", "Qty", "Total", "Paid", "Status"]}
+            headers={[
+              "Date",
+              "Supplier",
+              "Product",
+              "Qty",
+              "Total",
+              "Paid",
+              "Status"
+            ]}
             rows={drillSnapshot.periodPurchasesRecords}
             renderRow={(p) => {
-              const tot = number(p.total_amount) || number(p.qty) * number(p.cost);
+              const tot =
+                number(p.total_amount) || number(p.qty) * number(p.cost);
+
               return (
                 <tr key={p.id}>
                   <td>{dateOf(p.date)}</td>
@@ -544,18 +763,32 @@ export function DashboardView({
 
         {drillMode === "OtherIncome" && (
           <CommonTable
-            headers={["Date", "Income Type", "Description", "Method", "Amount", "Accounting Class"]}
+            headers={[
+              "Date",
+              "Income Type",
+              "Description",
+              "Method",
+              "Amount",
+              "Accounting Class"
+            ]}
             rows={otherIncome.filter((inc) =>
-              isDateInRange(inc.date || inc.income_date, drillFilter, drillFrom, drillTo)
+              isDateInRange(
+                inc.date || inc.income_date,
+                drillFilter,
+                drillFrom,
+                drillTo
+              )
             )}
             renderRow={(inc) => {
               const t = inc.incomeType || inc.income_type;
+
               const cls =
                 t === "Loan Received"
                   ? "Liability (Not Profit)"
                   : t === "Investment Received"
                     ? "Equity (Not Profit)"
                     : "Operating Income";
+
               return (
                 <tr key={inc.id}>
                   <td>{dateOf(inc.date || inc.income_date)}</td>
@@ -572,14 +805,37 @@ export function DashboardView({
 
         {drillMode === "Profit" && (
           <div className="report-list">
-            <div><span>Total Sales Revenue</span><b>{money(drillSnapshot.periodSales, cur)}</b></div>
-            <div><span>Less: Cost of Goods Sold (COGS)</span><b>- {money(drillSnapshot.periodCogs, cur)}</b></div>
-            <div><span>Gross Profit</span><b>{money(drillSnapshot.grossProfit, cur)}</b></div>
-            <div><span>Add: Operating Other Income (Used Oil / Scrap / Other)</span><b>+ {money(drillSnapshot.operatingOtherIncome, cur)}</b></div>
-            <div><span>Less: Operating Expenses (incl. Loan Interest)</span><b>- {money(drillSnapshot.periodExpenses, cur)}</b></div>
+            <div>
+              <span>Total Sales Revenue</span>
+              <b>{money(drillSnapshot.periodSales, cur)}</b>
+            </div>
+            <div>
+              <span>Less: Cost of Goods Sold (COGS)</span>
+              <b>- {money(drillSnapshot.periodCogs, cur)}</b>
+            </div>
+            <div>
+              <span>Gross Profit</span>
+              <b>{money(drillSnapshot.grossProfit, cur)}</b>
+            </div>
+            <div>
+              <span>
+                Add: Operating Other Income (Used Oil / Scrap / Other)
+              </span>
+              <b>+ {money(drillSnapshot.operatingOtherIncome, cur)}</b>
+            </div>
+            <div>
+              <span>Less: Operating Expenses (incl. Loan Interest)</span>
+              <b>- {money(drillSnapshot.periodExpenses, cur)}</b>
+            </div>
             <div className="report-total">
-              <span>Net Business Profit / Loss (Excludes Loans & Investments)</span>
-              <b style={{ color: drillSnapshot.netProfit >= 0 ? "#168553" : "#c34b47" }}>
+              <span>
+                Net Business Profit / Loss (Excludes Loans & Investments)
+              </span>
+              <b
+                style={{
+                  color: drillSnapshot.netProfit >= 0 ? "#168553" : "#c34b47"
+                }}
+              >
                 {money(drillSnapshot.netProfit, cur)}
               </b>
             </div>

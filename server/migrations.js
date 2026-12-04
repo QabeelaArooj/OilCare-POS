@@ -46,7 +46,9 @@ async function ensureSchema() {
         ADD COLUMN IF NOT EXISTS created_by_name VARCHAR(255),
         ADD COLUMN IF NOT EXISTS status VARCHAR(60) DEFAULT 'Approved',
         ADD COLUMN IF NOT EXISTS notes TEXT,
-        ADD COLUMN IF NOT EXISTS extra_fields JSONB DEFAULT '{}'::jsonb;
+        ADD COLUMN IF NOT EXISTS extra_fields JSONB DEFAULT '{}'::jsonb,
+        ADD COLUMN IF NOT EXISTS is_historical BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS sale_type VARCHAR(40) DEFAULT 'Cash';
     `);
 
     await client.query(`
@@ -64,12 +66,18 @@ async function ensureSchema() {
       ALTER TABLE purchases
         ADD COLUMN IF NOT EXISTS created_by_id TEXT,
         ADD COLUMN IF NOT EXISTS created_by_name VARCHAR(255),
-        ADD COLUMN IF NOT EXISTS notes TEXT;
+        ADD COLUMN IF NOT EXISTS notes TEXT,
+        ADD COLUMN IF NOT EXISTS is_historical BOOLEAN DEFAULT FALSE,
+        ADD COLUMN IF NOT EXISTS product_name VARCHAR(255),
+        ADD COLUMN IF NOT EXISTS quantity NUMERIC DEFAULT 1,
+        ADD COLUMN IF NOT EXISTS unit_cost NUMERIC DEFAULT 0,
+        ADD COLUMN IF NOT EXISTS purchase_type VARCHAR(40) DEFAULT 'Cash';
     `);
 
     await client.query(`
       ALTER TABLE users
         ADD COLUMN IF NOT EXISTS client_id TEXT,
+        ADD COLUMN IF NOT EXISTS username VARCHAR(120),
         ADD COLUMN IF NOT EXISTS pin VARCHAR(10),
         ADD COLUMN IF NOT EXISTS permissions JSONB DEFAULT '{}'::jsonb,
         ADD COLUMN IF NOT EXISTS status VARCHAR(40) DEFAULT 'Active',
@@ -81,6 +89,10 @@ async function ensureSchema() {
     await client.query(`
       CREATE UNIQUE INDEX IF NOT EXISTS users_client_id_unique
       ON users (client_id) WHERE client_id IS NOT NULL;
+    `);
+    await client.query(`
+      CREATE UNIQUE INDEX IF NOT EXISTS users_username_unique
+      ON users (LOWER(username)) WHERE username IS NOT NULL AND username <> '';
     `);
 
     // 2. New Business Settings & Customization Table

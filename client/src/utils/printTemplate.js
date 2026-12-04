@@ -1,5 +1,5 @@
 import { money, number } from "./finance.js";
-import { API_BASE } from "./invoiceShare.js";
+import { API_BASE, getAuthHeaders } from "./invoiceShare.js";
 
 export function getPaperWidthCss(printSettings = {}) {
   const size = printSettings.paperSize || "3 inch";
@@ -206,7 +206,7 @@ export async function printInvoiceDocument(invoice, settings) {
     try {
       const res = await fetch(`${API_BASE}/api/print/escpos`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           host: ps.escposHost.trim(),
           port: number(ps.escposPort) || 9100,

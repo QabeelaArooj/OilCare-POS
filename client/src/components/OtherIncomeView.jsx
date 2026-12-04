@@ -6,7 +6,8 @@ import {
   number,
   OPERATING_INCOME_TYPES
 } from "../utils/finance";
-import { CommonTable, DateFilterBar, Field, Search, SelectField, Stat } from "./UI";
+import { API_BASE, getAuthHeaders } from "../utils/invoiceShare";
+import { CommonTable, DateFilterBar, Field, Modal, Search, SelectField, Stat } from "./UI";
 
 const INCOME_TYPES = [
   "Used Oil Sale",
@@ -29,6 +30,8 @@ export function OtherIncomeView({
 }) {
   const cur = settings?.currency || "PKR (Rs.)";
   const [editingId, setEditingId] = useState(null);
+  const [viewItem, setViewItem] = useState(null);
+  const [deleteItem, setDeleteItem] = useState(null);
   const [form, setForm] = useState({
     incomeType: "Used Oil Sale",
     amount: "",
@@ -248,6 +251,13 @@ export function OtherIncomeView({
                   <button
                     type="button"
                     className="btn outline small"
+                    onClick={() => setViewItem(row)}
+                  >
+                    View
+                  </button>
+                  <button
+                    type="button"
+                    className="btn outline small"
                     onClick={() => {
                       setEditingId(row.id);
                       setForm({
@@ -266,10 +276,7 @@ export function OtherIncomeView({
                     <button
                       type="button"
                       className="btn danger small"
-                      onClick={() => {
-                        setOtherIncome((old) => old.filter((x) => x.id !== row.id));
-                        flash("Entry removed.");
-                      }}
+                      onClick={() => setDeleteItem(row)}
                     >
                       Delete
                     </button>
@@ -280,6 +287,48 @@ export function OtherIncomeView({
           }}
         />
       </section>
+
+      <Modal open={Boolean(viewItem)} onClose={() => setViewItem(null)} title={viewItem?.incomeType || "Other Income"}>
+        {viewItem && (
+          <div className="report-list">
+            <div><span>Date</span><b>{dateOf(viewItem.date || viewItem.income_date)}</b></div>
+            <div><span>Type</span><b>{viewItem.incomeType || viewItem.income_type}</b></div>
+            <div><span>Method</span><b>{viewItem.method || "Cash"}</b></div>
+            <div><span>Reference</span><b>{viewItem.reference || "-"}</b></div>
+            <div><span>Amount</span><b>{money(viewItem.amount, cur)}</b></div>
+            <div><span>Description</span><b>{viewItem.description || "-"}</b></div>
+          </div>
+        )}
+      </Modal>
+
+      <Modal
+        open={Boolean(deleteItem)}
+        onClose={() => setDeleteItem(null)}
+        title="Delete Other Income Entry?"
+        subtitle={`Are you sure you want to delete ${deleteItem?.incomeType} (${money(deleteItem?.amount, cur)})?`}
+      >
+        <div className="actions" style={{ justifyContent: "flex-end" }}>
+          <button type="button" className="btn outline" onClick={() => setDeleteItem(null)}>Cancel</button>
+          <button
+            type="button"
+            className="btn danger"
+            onClick={() => {
+              const target = deleteItem;
+              setOtherIncome((old) => old.filter((x) => x.id !== target.id));
+              if (navigator.onLine) {
+                fetch(`${API_BASE}/api/other-income/${encodeURIComponent(target.client_id || target.id)}`, {
+                  method: "DELETE",
+                  headers: getAuthHeaders()
+                }).catch(() => {});
+              }
+              setDeleteItem(null);
+              flash("Entry removed.");
+            }}
+          >
+            Confirm Delete
+          </button>
+        </div>
+      </Modal>
     </>
   );
 }

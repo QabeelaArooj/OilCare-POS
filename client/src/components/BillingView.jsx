@@ -1,7 +1,14 @@
 import { useCallback, useMemo, useState } from "react";
 import { BUSINESS_TYPES } from "../config/businessTemplates";
 import { dateOf, money, number, paymentStatus } from "../utils/finance";
-import { buildCompleteInvoiceText, openWhatsAppInvoice, sendSmsInvoice } from "../utils/invoiceShare";
+import {
+  API_BASE,
+  buildCompleteInvoiceText,
+  getAuthHeaders,
+  openWhatsAppInvoice,
+  sendSmsInvoice
+} from "../utils/invoiceShare";
+import { saveInvoiceAsPdf } from "../utils/pdfExport";
 import { printInvoiceDocument } from "../utils/printTemplate";
 import { CommonTable, Field, Modal, Search, SelectField, Status } from "./UI";
 
@@ -17,6 +24,7 @@ export function BillingView({
   setPayments,
   settings,
   activeUser,
+  canDelete,
   onLogActivity,
   makeId,
   today,
@@ -52,7 +60,23 @@ export function BillingView({
     vehType: "Car"
   });
 
-  // Invoice line items
+  // Optional "+ Add Previous Bill" collapsible section inside New Bill
+  const [prevBillOpen, setPrevBillOpen] = useState(false);
+  const [prevBillForm, setPrevBillForm] = useState({
+    invoiceNumber: "",
+    date: today,
+    vehicle: "",
+    description: "",
+    qty: "1",
+    unitPrice: "",
+    total: "",
+    paid: "0",
+    notes: ""
+  });
+  const [addedPrevBillsThisSession, setAddedPrevBillsThisSession] = useState([]);
+
+  // Invoice line items & editing state
+  const [editingInvoice, setEditingInvoice] = useState(null);
   const [service, setService] = useState(businessPreset.services[0] || "Standard Sale");
   const [itemPick, setItemPick] = useState("");
   const [itemQty, setItemQty] = useState("1");
@@ -60,14 +84,17 @@ export function BillingView({
   const [itemDiscount, setItemDiscount] = useState("0");
   const [cartItems, setCartItems] = useState([]);
 
-  // Invoice totals & payment
+  // Payment mode: Cash / Credit / Partial Payment
+  const [saleMode, setSaleMode] = useState("Cash");
   const [extraDiscount, setExtraDiscount] = useState("0");
   const [paidAmount, setPaidAmount] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("Cash");
   const [invoiceNotes, setInvoiceNotes] = useState("");
 
-  // Post-sale / Share / Print Modal
+  // Post-sale / Share / Print / View / Delete Modals
   const [activeInvoiceModal, setActiveInvoiceModal] = useState(null);
+  const [viewInvoiceModal, setViewInvoiceModal] = useState(null);
+  const [deleteConfirmInv, setDeleteConfirmInv] = useState(null);
   const [smsSending, setSmsSending] = useState(false);
   const [smsStatusMsg, setSmsStatusMsg] = useState("");
   const [historySearch, setHistorySearch] = useState("");
@@ -116,6 +143,7 @@ export function BillingView({
       setVehicleModel(veh.model || "");
       setMileage(veh.mileage ? String(veh.mileage) : "");
       setNextOilChange(veh.next ? String(veh.next) : "");
+      setPrevBillForm((f) => ({ ...f, vehicle: veh.reg || "" }));
     } else {
       setSelectedVehicleReg("");
       setVehicleMake("");
@@ -185,6 +213,110 @@ export function BillingView({
     flash(`Customer ${name} added and selected.`);
   };
 
+  // Save Previous Bill directly into Customer & Vehicle history (without deducting stock or changing current new bill)
+  const handleSavePreviousBill = () => {
+    if (!customerName.trim()) {
+      return flash("Select or enter a customer before adding a previous bill.");
+    }
+    const prevQty = Math.max(1, number(prevBillForm.qty || 1));
+    const prevUnitPrice = number(prevBillForm.unitPrice);
+    const computedTotal =
+      prevBillForm.total !== ""
+        ? number(prevBillForm.total)
+        : prevQty * prevUnitPrice;
+    const prevPaid = number(prevBillForm.paid || 0);
+
+    if (computedTotal <= 0) {
+      return flash("Enter a valid Previous Bill Total (or Quantity & Unit Price).");
+    }
+    if (prevPaid < 0 || prevPaid > computedTotal) {
+      return flash("Previously Paid Amount must be between 0 and Previous Bill Total.");
+    }
+
+    const billNo = prevBillForm.invoiceNumber.trim() || makeId("PREV-INV");
+    const dup = invoices.find(
+      (i) =>
+        String(i.invoice_number || "").toLowerCase() === billNo.toLowerCase() &&
+        String(i.customer || "").toLowerCase() === customerName.trim().toLowerCase()
+    );
+    if (dup) {
+      return flash(`Previous bill # "${billNo}" already exists for ${customerName}.`);
+    }
+
+    const id = makeId("HIST-INV");
+    const histRecord = {
+      id,
+      client_id: id,
+      invoice_number: billNo,
+      customerId: selectedCustomerId || null,
+      customer: customerName.trim(),
+      customer_name: customerName.trim(),
+      phone: customerPhone.trim(),
+      vehicle: (prevBillForm.vehicle || selectedVehicleReg || "-").trim(),
+      vehicleMake,
+      vehicleModel,
+      service: prevBillForm.description.trim() || "Previous Bill",
+      date: prevBillForm.date || today,
+      dateTime: `${prevBillForm.date || today} (Historical)`,
+      invoice_date: prevBillForm.date || today,
+      subtotal: computedTotal,
+      discount: 0,
+      tax: 0,
+      total: computedTotal,
+      total_amount: computedTotal,
+      paid: prevPaid,
+      paid_amount: prevPaid,
+      paymentMethod: "Cash",
+      payment_method: "Cash",
+      payment_status: paymentStatus(prevPaid, computedTotal),
+      saleType: prevPaid <= 0 ? "Credit" : prevPaid < computedTotal ? "Partial" : "Cash",
+      status: "Approved",
+      isHistorical: true,
+      is_historical: true,
+      notes: prevBillForm.notes.trim(),
+      createdById: activeUser?.id,
+      createdByName: activeUser?.name || "Admin",
+      items: [
+        {
+          product: prevBillForm.description.trim() || "Previous Bill Items",
+          item_name: prevBillForm.description.trim() || "Previous Bill Items",
+          qty: prevQty,
+          quantity: prevQty,
+          price: prevUnitPrice > 0 ? prevUnitPrice : computedTotal / prevQty,
+          unit_price: prevUnitPrice > 0 ? prevUnitPrice : computedTotal / prevQty,
+          discount: 0,
+          unit_cost: 0,
+          total: computedTotal,
+          total_price: computedTotal
+        }
+      ]
+    };
+
+    setInvoices((old) => [histRecord, ...old]);
+    setAddedPrevBillsThisSession((old) => [histRecord, ...old]);
+    onLogActivity?.({
+      activityType: "Previous Bill Added",
+      recordType: "invoice",
+      recordId: id,
+      recordNumber: billNo,
+      amount: computedTotal,
+      description: `Imported historical bill ${billNo} for ${customerName.trim()} (Bal: ${money(computedTotal - prevPaid, cur)})`
+    });
+
+    setPrevBillForm({
+      invoiceNumber: "",
+      date: today,
+      vehicle: selectedVehicleReg || "",
+      description: "",
+      qty: "1",
+      unitPrice: "",
+      total: "",
+      paid: "0",
+      notes: ""
+    });
+    flash(`Previous bill ${billNo} saved to ${customerName}'s history without deducting current stock.`);
+  };
+
   const handleProductSelect = (val) => {
     setItemPick(val);
     const prod = products.find(
@@ -203,7 +335,7 @@ export function BillingView({
     const price = number(itemPrice);
     const disc = number(itemDiscount);
     if (qty <= 0 || price < 0 || disc < 0) return flash("Enter valid quantity, price, and discount.");
-    if (prod && number(prod.qty) < qty) {
+    if (!editingInvoice && prod && number(prod.qty) < qty) {
       return flash(`Not enough stock for ${prod.name} (Available: ${number(prod.qty)}).`);
     }
 
@@ -232,7 +364,6 @@ export function BillingView({
     setItemDiscount("0");
   };
 
-  // Compute totals (support either cartItems or quick single-line entry if user didn't click Add Line)
   const effectiveItems = useMemo(() => {
     if (cartItems.length > 0) return cartItems;
     if (itemPick.trim() || number(itemPrice) > 0) {
@@ -264,9 +395,47 @@ export function BillingView({
   const lineDiscounts = effectiveItems.reduce((s, i) => s + number(i.discount), 0);
   const totalDiscount = lineDiscounts + number(extraDiscount);
   const grandTotal = Math.max(0, subtotal - totalDiscount);
-  const paidNum = paidAmount === "" ? grandTotal : number(paidAmount);
 
-  const createInvoice = (mode) => {
+  const paidNum = useMemo(() => {
+    if (saleMode === "Credit") return 0;
+    if (saleMode === "Cash" && paidAmount === "") return grandTotal;
+    return paidAmount === "" ? grandTotal : number(paidAmount);
+  }, [saleMode, paidAmount, grandTotal]);
+
+  const startEditInvoice = (inv) => {
+    setEditingInvoice(inv);
+    setSelectedCustomerId(inv.customerId || "");
+    setCustomerName(inv.customer || "");
+    setCustomerPhone(inv.phone || "");
+    setCustomerQuery(inv.customer ? `${inv.customer} (${inv.phone || ""})` : "");
+    setSelectedVehicleReg(inv.vehicle && inv.vehicle !== "-" ? inv.vehicle : "");
+    setVehicleMake(inv.vehicleMake || "");
+    setVehicleModel(inv.vehicleModel || "");
+    setMileage(inv.mileage ? String(inv.mileage) : "");
+    setNextOilChange(inv.nextOilChange ? String(inv.nextOilChange) : "");
+    setService(inv.service || businessPreset.services[0] || "Standard Sale");
+    setCartItems((inv.items || []).map((it, idx) => ({ ...it, lineId: it.lineId || `edit-${idx}` })));
+    const lineDisc = (inv.items || []).reduce((s, i) => s + number(i.discount), 0);
+    setExtraDiscount(String(Math.max(0, number(inv.discount) - lineDisc)));
+    const p = number(inv.paid);
+    const t = number(inv.total);
+    setSaleMode(p <= 0 ? "Credit" : p < t ? "Partial Payment" : "Cash");
+    setPaidAmount(String(p));
+    setPaymentMethod(inv.paymentMethod || "Cash");
+    setInvoiceNotes(inv.notes || "");
+    window.scrollTo?.({ top: 0, behavior: "smooth" });
+  };
+
+  const cancelEditInvoice = () => {
+    setEditingInvoice(null);
+    setCartItems([]);
+    setExtraDiscount("0");
+    setPaidAmount("");
+    setSaleMode("Cash");
+    setInvoiceNotes("");
+  };
+
+  const createOrUpdateInvoice = (mode) => {
     if (!customerName.trim() || !customerPhone.trim()) {
       return flash("Customer name and phone number are required.");
     }
@@ -280,15 +449,88 @@ export function BillingView({
       return flash("Paid amount must be between 0 and Grand Total.");
     }
 
-    // Stock check for non-draft
-    if (mode !== "Draft") {
+    // Stock delta check for non-draft & non-historical invoices
+    const isHistEdit = Boolean(editingInvoice?.isHistorical || editingInvoice?.is_historical);
+    if (mode !== "Draft" && !isHistEdit) {
       for (const line of effectiveItems) {
         if (!line.product_id) continue;
         const prod = products.find((p) => String(p.id) === String(line.product_id));
-        if (prod && number(prod.qty) < number(line.qty)) {
+        const prevUsed = editingInvoice && editingInvoice.status !== "Draft"
+          ? (editingInvoice.items || [])
+              .filter((ol) => String(ol.product_id) === String(line.product_id) || ol.product === line.product)
+              .reduce((s, l) => s + number(l.qty), 0)
+          : 0;
+        if (prod && number(prod.qty) + prevUsed < number(line.qty)) {
           return flash(`Insufficient stock for ${prod.name}.`);
         }
       }
+    }
+
+    if (editingInvoice) {
+      const updatedInv = {
+        ...editingInvoice,
+        customerId: selectedCustomerId || editingInvoice.customerId || null,
+        customer: customerName.trim(),
+        customer_name: customerName.trim(),
+        phone: customerPhone.trim(),
+        vehicle: selectedVehicleReg || "-",
+        vehicleMake,
+        vehicleModel,
+        mileage: number(mileage),
+        nextOilChange: number(nextOilChange),
+        service,
+        subtotal,
+        discount: totalDiscount,
+        total: grandTotal,
+        total_amount: grandTotal,
+        paid: paidNum,
+        paid_amount: paidNum,
+        paymentMethod,
+        payment_method: paymentMethod,
+        payment_status: paymentStatus(paidNum, grandTotal),
+        saleType: paidNum <= 0 ? "Credit" : paidNum < grandTotal ? "Partial" : "Cash",
+        notes: invoiceNotes.trim(),
+        items: effectiveItems
+      };
+
+      // Reconcile stock if non-historical & non-draft
+      if (!isHistEdit && editingInvoice.status !== "Draft") {
+        setProducts((old) =>
+          old.map((p) => {
+            const oldUsed = (editingInvoice.items || [])
+              .filter((ol) => String(ol.product_id) === String(p.id) || ol.product === p.name)
+              .reduce((s, l) => s + number(l.qty), 0);
+            const newUsed = effectiveItems
+              .filter((nl) => String(nl.product_id) === String(p.id) || nl.product === p.name)
+              .reduce((s, l) => s + number(l.qty), 0);
+            const delta = oldUsed - newUsed;
+            return delta !== 0 ? { ...p, qty: Math.max(0, number(p.qty) + delta) } : p;
+          })
+        );
+      }
+
+      setInvoices((old) => old.map((x) => (x.id === editingInvoice.id ? updatedInv : x)));
+      // Update initial payment record if present
+      const initPayId = `${editingInvoice.id}:initial-payment`;
+      setPayments((old) => {
+        const exists = old.some((p) => p.id === initPayId);
+        if (exists) {
+          return paidNum > 0
+            ? old.map((p) => (p.id === initPayId ? { ...p, amount: paidNum, method: paymentMethod, payment_method: paymentMethod } : p))
+            : old.filter((p) => p.id !== initPayId);
+        }
+        return old;
+      });
+
+      setEditingInvoice(null);
+      setCartItems([]);
+      setExtraDiscount("0");
+      setPaidAmount("");
+      setSaleMode("Cash");
+      setInvoiceNotes("");
+      setActiveInvoiceModal(updatedInv);
+      flash(`Invoice ${updatedInv.invoice_number || updatedInv.id} updated.`);
+      return;
     }
 
     const id = makeId("INV");
@@ -327,7 +569,9 @@ export function BillingView({
       paymentMethod,
       payment_method: paymentMethod,
       payment_status: paymentStatus(paidNum, grandTotal),
+      saleType: paidNum <= 0 ? "Credit" : paidNum < grandTotal ? "Partial" : "Cash",
       status,
+      isHistorical: false,
       notes: invoiceNotes.trim(),
       createdById: activeUser?.id,
       createdByName: activeUser?.name || "Admin",
@@ -355,7 +599,6 @@ export function BillingView({
       ]);
     }
 
-    // Deduct stock & update vehicle mileage if enabled
     if (mode !== "Draft") {
       setProducts((old) =>
         old.map((p) => {
@@ -388,13 +631,14 @@ export function BillingView({
         recordId: id,
         recordNumber: id,
         amount: grandTotal,
-        description: `Sale invoice ${id} for ${customerName.trim()}`
+        description: `Sale invoice ${id} for ${customerName.trim()} (${paymentStatus(paidNum, grandTotal)})`
       });
     }
 
     flash(`${id} saved (${status}).`);
     setSmsStatusMsg("");
     setActiveInvoiceModal(invoice);
+    setAddedPrevBillsThisSession([]);
 
     if (mode !== "Draft") {
       setCartItems([]);
@@ -404,8 +648,40 @@ export function BillingView({
       setItemDiscount("0");
       setExtraDiscount("0");
       setPaidAmount("");
+      setSaleMode("Cash");
       setInvoiceNotes("");
     }
+  };
+
+  const confirmDeleteInvoice = async () => {
+    const inv = deleteConfirmInv;
+    if (!inv) return;
+
+    // Restore stock only for non-draft & non-historical invoices
+    const isHist = Boolean(inv.isHistorical || inv.is_historical);
+    if (!isHist && inv.status !== "Draft" && inv.status !== "Rejected") {
+      setProducts((old) =>
+        old.map((p) => {
+          const usedQty = (inv.items || [])
+            .filter((line) => String(line.product_id) === String(p.id) || line.product === p.name)
+            .reduce((s, l) => s + number(l.qty), 0);
+          return usedQty > 0 ? { ...p, qty: number(p.qty) + usedQty } : p;
+        })
+      );
+    }
+
+    setInvoices((old) => old.filter((x) => x.id !== inv.id));
+    setPayments((old) => old.filter((p) => String(p.invoice || p.invoice_id) !== String(inv.id)));
+
+    if (navigator.onLine) {
+      fetch(`${API_BASE}/api/invoices/${encodeURIComponent(inv.client_id || inv.id)}`, {
+        method: "DELETE",
+        headers: getAuthHeaders()
+      }).catch(() => {});
+    }
+
+    setDeleteConfirmInv(null);
+    flash(`Invoice ${inv.invoice_number || inv.id} deleted.`);
   };
 
   const handleSendSms = async (inv) => {
@@ -418,7 +694,7 @@ export function BillingView({
 
   const hq = historySearch.trim().toLowerCase();
   const filteredHistory = invoices.filter((inv) =>
-    [inv.invoice_number, inv.id, inv.customer, inv.phone, inv.vehicle, inv.status]
+    [inv.invoice_number, inv.id, inv.customer, inv.phone, inv.vehicle, inv.status, inv.payment_status]
       .some((f) => String(f || "").toLowerCase().includes(hq))
   );
 
@@ -428,16 +704,23 @@ export function BillingView({
         <section className="form-panel">
           <div className="panel-head">
             <div>
-              <h3>Customer Search & Selection</h3>
+              <h3>{editingInvoice ? `Edit Invoice: ${editingInvoice.invoice_number || editingInvoice.id}` : "Customer Search & Selection"}</h3>
               <p>Type name, phone, or vehicle registration to search saved customers</p>
             </div>
-            <button
-              type="button"
-              className="btn light"
-              onClick={() => setNewCustOpen(true)}
-            >
-              + Add New Customer
-            </button>
+            <div className="actions">
+              {editingInvoice && (
+                <button type="button" className="btn outline small" onClick={cancelEditInvoice}>
+                  Cancel Edit
+                </button>
+              )}
+              <button
+                type="button"
+                className="btn light"
+                onClick={() => setNewCustOpen(true)}
+              >
+                + Add New Customer
+              </button>
+            </div>
           </div>
 
           <div className="customer-search-wrap">
@@ -531,7 +814,130 @@ export function BillingView({
             )}
           </div>
 
-          <h3 className="subheading">Products & Services</h3>
+          {/* Optional + Add Previous Bill inside New Bill (skip or add 1+ historical bills) */}
+          {!editingInvoice && (
+            <div className="subpanel" style={{ marginTop: 12, marginBottom: 14 }}>
+              <div className="panel-head" style={{ marginBottom: prevBillOpen ? 10 : 0 }}>
+                <div>
+                  <h4>Optional: Previous Customer / Vehicle Bills</h4>
+                  <p className="muted">Add old unpaid or settled bills for this customer without affecting current stock or new bill totals.</p>
+                </div>
+                <button
+                  type="button"
+                  className={`btn small ${prevBillOpen ? "outline" : "light"}`}
+                  onClick={() => setPrevBillOpen((o) => !o)}
+                >
+                  {prevBillOpen ? "Hide Previous Bill" : "+ Add Previous Bill"}
+                </button>
+              </div>
+
+              {prevBillOpen && (
+                <div style={{ marginTop: 10 }}>
+                  <div className="form-grid">
+                    <Field
+                      label="Previous Invoice / Bill #"
+                      value={prevBillForm.invoiceNumber}
+                      onChange={(v) => setPrevBillForm({ ...prevBillForm, invoiceNumber: v })}
+                      placeholder="e.g. OLD-1042"
+                    />
+                    <Field
+                      label="Previous Bill Date *"
+                      type="date"
+                      value={prevBillForm.date}
+                      onChange={(v) => setPrevBillForm({ ...prevBillForm, date: v })}
+                    />
+                    <Field
+                      label="Customer (Linked)"
+                      value={customerName || "Enter customer above"}
+                      onChange={() => {}}
+                      disabled
+                    />
+                    {opt.vehicleManagement !== false && (
+                      <Field
+                        label="Vehicle Details (Optional)"
+                        value={prevBillForm.vehicle || selectedVehicleReg}
+                        onChange={(v) => setPrevBillForm({ ...prevBillForm, vehicle: v })}
+                        placeholder="Registration / Make"
+                      />
+                    )}
+                    <Field
+                      label="Previous Products / Services Description *"
+                      value={prevBillForm.description}
+                      onChange={(v) => setPrevBillForm({ ...prevBillForm, description: v })}
+                      placeholder="e.g. Oil Change & Filter (Old Ledger)"
+                    />
+                    <Field
+                      label="Quantity"
+                      type="number"
+                      value={prevBillForm.qty}
+                      onChange={(v) => setPrevBillForm({ ...prevBillForm, qty: v })}
+                    />
+                    <Field
+                      label="Unit Price"
+                      type="number"
+                      value={prevBillForm.unitPrice}
+                      onChange={(v) => setPrevBillForm({ ...prevBillForm, unitPrice: v })}
+                    />
+                    <Field
+                      label="Previous Bill Total *"
+                      type="number"
+                      value={
+                        prevBillForm.total !== ""
+                          ? prevBillForm.total
+                          : prevBillForm.unitPrice
+                            ? String(Math.max(1, number(prevBillForm.qty || 1)) * number(prevBillForm.unitPrice))
+                            : ""
+                      }
+                      onChange={(v) => setPrevBillForm({ ...prevBillForm, total: v })}
+                    />
+                    <Field
+                      label="Previously Paid Amount"
+                      type="number"
+                      value={prevBillForm.paid}
+                      onChange={(v) => setPrevBillForm({ ...prevBillForm, paid: v })}
+                    />
+                    <Field
+                      label="Remaining Balance"
+                      value={money(
+                        Math.max(
+                          0,
+                          (prevBillForm.total !== ""
+                            ? number(prevBillForm.total)
+                            : Math.max(1, number(prevBillForm.qty || 1)) * number(prevBillForm.unitPrice)) -
+                            number(prevBillForm.paid || 0)
+                        ),
+                        cur
+                      )}
+                      onChange={() => {}}
+                      disabled
+                    />
+                    <Field
+                      label="Notes"
+                      value={prevBillForm.notes}
+                      onChange={(v) => setPrevBillForm({ ...prevBillForm, notes: v })}
+                      placeholder="Historical ledger remarks"
+                    />
+                  </div>
+                  <div className="actions">
+                    <button type="button" className="btn primary small" onClick={handleSavePreviousBill}>
+                      Save Previous Bill to History
+                    </button>
+                    <button type="button" className="btn outline small" onClick={() => setPrevBillOpen(false)}>
+                      Skip & Continue New Bill
+                    </button>
+                  </div>
+                  {addedPrevBillsThisSession.length > 0 && (
+                    <div className="notice" style={{ marginTop: 10, marginBottom: 0 }}>
+                      Saved {addedPrevBillsThisSession.length} previous bill(s) for {customerName}:{" "}
+                      {addedPrevBillsThisSession.map((b) => b.invoice_number).join(", ")}
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
+          <h3 className="subheading">Products & Services (Current Bill)</h3>
           <div className="form-grid">
             <SelectField
               label="Service / Sale Type"
@@ -594,11 +1000,24 @@ export function BillingView({
           )}
 
           <div className="form-grid" style={{ marginTop: 16 }}>
+            <SelectField
+              label="Payment Mode"
+              value={saleMode}
+              allowEmpty={false}
+              onChange={(m) => {
+                setSaleMode(m);
+                if (m === "Cash") setPaidAmount(String(grandTotal));
+                else if (m === "Credit") setPaidAmount("0");
+                else setPaidAmount("");
+              }}
+              options={["Cash", "Credit", "Partial Payment"]}
+            />
             <Field label="Extra Discount" type="number" value={extraDiscount} onChange={setExtraDiscount} />
             <Field
-              label={`Paid Amount (Blank = Full ${money(grandTotal, cur)})`}
+              label={`Paid Amount (${paymentStatus(paidNum, grandTotal)})`}
               type="number"
-              value={paidAmount}
+              value={saleMode === "Credit" ? "0" : paidAmount}
+              disabled={saleMode === "Credit"}
               onChange={setPaidAmount}
               placeholder={String(grandTotal)}
             />
@@ -639,21 +1058,23 @@ export function BillingView({
             <b>{money(grandTotal, cur)}</b>
           </div>
           <div className="total-line">
-            <span>Paid</span>
+            <span>Paid ({paymentStatus(paidNum, grandTotal)})</span>
             <b>{money(paidNum, cur)}</b>
           </div>
           <div className="total-line">
             <span>Remaining Balance</span>
             <b>{money(Math.max(0, grandTotal - paidNum), cur)}</b>
           </div>
-          <button type="button" className="btn light full" onClick={() => createInvoice("Draft")}>
-            Save as Draft
-          </button>
-          <button type="button" className="btn primary full" onClick={() => createInvoice("Complete")}>
-            Complete Sale & Print / Share
+          {!editingInvoice && (
+            <button type="button" className="btn light full" onClick={() => createOrUpdateInvoice("Draft")}>
+              Save as Draft
+            </button>
+          )}
+          <button type="button" className="btn primary full" onClick={() => createOrUpdateInvoice("Complete")}>
+            {editingInvoice ? "Save Invoice Changes" : "Complete Sale & Print / PDF"}
           </button>
           <p className="hint">
-            After completing a sale, you can immediately Print, Send via WhatsApp, or Send via SMS.
+            After saving, you can Print, Save as PDF, Send WhatsApp, or Send SMS.
           </p>
         </aside>
       </div>
@@ -661,40 +1082,74 @@ export function BillingView({
       <section className="panel" style={{ marginTop: 18 }}>
         <div className="panel-head">
           <div>
-            <h3>Recent Sales Invoices ({filteredHistory.length})</h3>
-            <p>Click Print / Share on any invoice to reprint or send via WhatsApp / SMS</p>
+            <h3>Sales & Previous Bills History ({filteredHistory.length})</h3>
+            <p>View, Print, Save as PDF, Share, Edit, or Delete invoices</p>
           </div>
           <Search value={historySearch} setValue={setHistorySearch} placeholder="Search invoice, customer..." />
         </div>
         <CommonTable
-          headers={["Invoice #", "Date", "Customer", "Vehicle", "Total", "Paid", "Status", "Actions"]}
-          rows={filteredHistory.slice(0, 50)}
-          renderRow={(inv) => (
-            <tr key={inv.id}>
-              <td className="strong">{inv.invoice_number || inv.id}</td>
-              <td>{dateOf(inv.date)}</td>
-              <td>
-                <div>{inv.customer}</div>
-                <div className="muted">{inv.phone}</div>
-              </td>
-              <td>{inv.vehicle || "-"}</td>
-              <td>{money(inv.total, cur)}</td>
-              <td>{money(inv.paid, cur)}</td>
-              <td><Status value={inv.payment_status || inv.status} /></td>
-              <td className="actions">
-                <button
-                  type="button"
-                  className="btn light small"
-                  onClick={() => {
-                    setSmsStatusMsg("");
-                    setActiveInvoiceModal(inv);
-                  }}
-                >
-                  Print / Share
-                </button>
-              </td>
-            </tr>
-          )}
+          headers={["Invoice #", "Type", "Date", "Customer", "Total", "Paid", "Balance", "Status", "Actions"]}
+          rows={filteredHistory.slice(0, 60)}
+          renderRow={(inv) => {
+            const tot = number(inv.total ?? inv.total_amount);
+            const pd = number(inv.paid ?? inv.paid_amount);
+            const bal = Math.max(0, tot - pd);
+            const isHist = Boolean(inv.isHistorical || inv.is_historical);
+            return (
+              <tr key={inv.id}>
+                <td className="strong">{inv.invoice_number || inv.id}</td>
+                <td>
+                  <span className={`pill ${isHist ? "hist-pill" : ""}`}>
+                    {isHist ? "Previous Bill" : "Current Sale"}
+                  </span>
+                </td>
+                <td>{dateOf(inv.date)}</td>
+                <td>
+                  <div>{inv.customer}</div>
+                  <div className="muted">{inv.phone} {inv.vehicle && inv.vehicle !== "-" ? `· ${inv.vehicle}` : ""}</div>
+                </td>
+                <td>{money(tot, cur)}</td>
+                <td>{money(pd, cur)}</td>
+                <td className="strong">{money(bal, cur)}</td>
+                <td><Status value={inv.payment_status || paymentStatus(pd, tot)} /></td>
+                <td className="actions">
+                  <button
+                    type="button"
+                    className="btn outline small"
+                    onClick={() => setViewInvoiceModal(inv)}
+                  >
+                    View
+                  </button>
+                  <button
+                    type="button"
+                    className="btn light small"
+                    onClick={() => {
+                      setSmsStatusMsg("");
+                      setActiveInvoiceModal(inv);
+                    }}
+                  >
+                    Print / PDF / Share
+                  </button>
+                  <button
+                    type="button"
+                    className="btn outline small"
+                    onClick={() => startEditInvoice(inv)}
+                  >
+                    Edit
+                  </button>
+                  {canDelete && (
+                    <button
+                      type="button"
+                      className="btn danger small"
+                      onClick={() => setDeleteConfirmInv(inv)}
+                    >
+                      Delete
+                    </button>
+                  )}
+                </td>
+              </tr>
+            );
+          }}
         />
       </section>
 
@@ -724,13 +1179,63 @@ export function BillingView({
         </form>
       </Modal>
 
-      {/* Post-Sale Print / WhatsApp / SMS Modal */}
+      {/* View Invoice Details Modal */}
+      <Modal
+        open={Boolean(viewInvoiceModal)}
+        onClose={() => setViewInvoiceModal(null)}
+        wide
+        title={`Invoice Details: ${viewInvoiceModal?.invoice_number || viewInvoiceModal?.id || ""}`}
+        subtitle={`${viewInvoiceModal?.isHistorical ? "Historical Previous Bill" : "Sales Invoice"} · ${dateOf(viewInvoiceModal?.date)}`}
+      >
+        {viewInvoiceModal && (
+          <div>
+            <div className="report-list" style={{ marginBottom: 12 }}>
+              <div><span>Customer</span><b>{viewInvoiceModal.customer} ({viewInvoiceModal.phone || "-"})</b></div>
+              <div><span>Vehicle</span><b>{viewInvoiceModal.vehicle || "-"}</b></div>
+              <div><span>Payment Status</span><b>{viewInvoiceModal.payment_status || paymentStatus(viewInvoiceModal.paid, viewInvoiceModal.total)} ({viewInvoiceModal.paymentMethod || "Cash"})</b></div>
+              <div><span>Total / Paid / Balance</span><b>{money(viewInvoiceModal.total, cur)} / {money(viewInvoiceModal.paid, cur)} / {money(Math.max(0, number(viewInvoiceModal.total) - number(viewInvoiceModal.paid)), cur)}</b></div>
+            </div>
+            <CommonTable
+              headers={["Item", "Qty", "Price", "Discount", "Total"]}
+              rows={viewInvoiceModal.items || []}
+              renderRow={(it, idx) => (
+                <tr key={idx}>
+                  <td className="strong">{it.product || it.item_name}</td>
+                  <td>{it.qty}</td>
+                  <td>{money(it.price, cur)}</td>
+                  <td>{money(it.discount || 0, cur)}</td>
+                  <td className="strong">{money(it.total, cur)}</td>
+                </tr>
+              )}
+            />
+          </div>
+        )}
+      </Modal>
+
+      {/* Delete Confirmation Modal */}
+      <Modal
+        open={Boolean(deleteConfirmInv)}
+        onClose={() => setDeleteConfirmInv(null)}
+        title="Delete Invoice?"
+        subtitle={`Are you sure you want to delete ${deleteConfirmInv?.invoice_number || deleteConfirmInv?.id}? ${deleteConfirmInv?.isHistorical ? "This historical bill will be removed from customer balance." : "Stock deducted by this invoice will be restored."}`}
+      >
+        <div className="actions" style={{ justifyContent: "flex-end" }}>
+          <button type="button" className="btn outline" onClick={() => setDeleteConfirmInv(null)}>
+            Cancel
+          </button>
+          <button type="button" className="btn danger" onClick={confirmDeleteInvoice}>
+            Confirm Delete
+          </button>
+        </div>
+      </Modal>
+
+      {/* Post-Sale Print / Save as PDF / WhatsApp / SMS Modal */}
       <Modal
         open={Boolean(activeInvoiceModal)}
         onClose={() => setActiveInvoiceModal(null)}
         wide
         title={`Invoice Ready: ${activeInvoiceModal?.invoice_number || activeInvoiceModal?.id || ""}`}
-        subtitle="Print or send the complete digital bill directly to the customer."
+        subtitle="Print, save as PDF, or send the complete digital bill directly to the customer."
       >
         {activeInvoiceModal && (
           <div>
@@ -751,13 +1256,24 @@ export function BillingView({
               </button>
               <button
                 type="button"
+                className="btn primary"
+                style={{ background: "#0f766e" }}
+                onClick={() => {
+                  saveInvoiceAsPdf(activeInvoiceModal, settings);
+                  flash(`Saved Invoice-${activeInvoiceModal.invoice_number || activeInvoiceModal.id}.pdf`);
+                }}
+              >
+                Save as PDF
+              </button>
+              <button
+                type="button"
                 className="btn success"
                 onClick={() => {
                   openWhatsAppInvoice(activeInvoiceModal, settings);
                   flash("Opened WhatsApp with complete invoice details.");
                 }}
               >
-                Send WhatsApp
+                WhatsApp
               </button>
               <button
                 type="button"
@@ -765,7 +1281,7 @@ export function BillingView({
                 disabled={smsSending}
                 onClick={() => handleSendSms(activeInvoiceModal)}
               >
-                {smsSending ? "Sending SMS..." : "Send SMS"}
+                {smsSending ? "Sending SMS..." : "SMS"}
               </button>
               <button
                 type="button"
@@ -775,7 +1291,7 @@ export function BillingView({
                   flash("Invoice message copied to clipboard.");
                 }}
               >
-                Copy Text
+                Copy Invoice Text
               </button>
             </div>
 

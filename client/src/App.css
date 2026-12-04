@@ -103,6 +103,20 @@ button{cursor:pointer}
 .btn.sale-action{background:#e65359;color:#fff}
 .btn.purchase-action{background:#2874d8;color:#fff}
 
+/* Active User Switcher Cards on Dashboard */
+.dashboard-user-cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:12px;margin-bottom:18px}
+.dashboard-user-card{display:flex;align-items:center;gap:11px;padding:12px 14px;background:#fff;border:1.5px solid #e4e9f2;border-radius:11px;text-align:left;transition:.15s;box-shadow:0 3px 10px #17203305}
+.dashboard-user-card:hover{border-color:#8cb3f8;transform:translateY(-1px)}
+.dashboard-user-card.selected{border-color:#2e6ce0;background:linear-gradient(135deg,#eef4ff,#f8fbff);box-shadow:0 6px 16px #2e6ce01a}
+.dash-user-avatar{width:36px;height:36px;border-radius:50%;background:#dce8ff;color:#2455a8;display:grid;place-items:center;font-weight:800;font-size:14px;flex-shrink:0}
+.dashboard-user-card.selected .dash-user-avatar{background:#2e6ce0;color:#fff}
+.dash-user-meta{flex:1;min-width:0}
+.dash-user-meta b{display:block;font-size:13px;color:#172033;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+.dash-user-meta small{display:block;font-size:10px;color:#64748b;margin-top:2px}
+.dash-user-badge{font-size:10px;font-weight:700;padding:4px 9px;border-radius:20px;background:#f1f5f9;color:#475569}
+.dash-user-badge.active{background:#2e6ce0;color:#fff}
+.hist-pill{background:#fff4df;color:#996008}
+
 .dashboard-grid{display:grid;grid-template-columns:1.45fr 1fr;gap:16px;margin-bottom:17px}
 .panel,.form-panel,.total-card{background:#fff;border:1px solid #edf0f5;border-radius:11px;padding:18px;margin-bottom:17px;box-shadow:0 3px 12px #17203304;min-width:0}
 .compact-panel{padding:13px 18px}
@@ -290,3 +304,5 @@ footer{display:flex;justify-content:space-between;padding:18px 2px 4px;color:#9b
   .sidebar,.topbar,.btn,.search,footer{display:none!important}
   .app-shell,.main-area,.page-content{height:auto!important;overflow:visible!important}
 }
+
+

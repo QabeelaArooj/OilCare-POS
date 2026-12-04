@@ -20,7 +20,7 @@ import {
 import { clearSyncedQueue, getPendingSync, getSyncMeta, saveSyncMeta } from "./offlineDB";
 import { useOfflineCollection } from "./useOfflineCollection";
 import { dateOf, getToday, money, number } from "./utils/finance";
-import { API_BASE } from "./utils/invoiceShare";
+import { API_BASE, getAuthHeaders } from "./utils/invoiceShare";
 
 const makeId = (prefix) =>
   `${prefix}-${Date.now()}-${Math.random().toString(36).slice(2, 7)}`;
@@ -173,24 +173,35 @@ function App() {
     };
   }, [settingsRecords]);
 
-  // Active User resolution (persisted by ID so name updates reflect everywhere immediately & survive refresh)
+  const isUserActive = (u) =>
+    u && u.is_active !== false && String(u.status || "Active").toLowerCase() !== "inactive";
+
+  const activeUsersOnly = useMemo(
+    () => users.filter((u) => isUserActive(u)),
+    [users]
+  );
+
+  // Active User resolution (strictly blocks inactive users even if localStorage is tampered)
   const [activeUserId, setActiveUserId] = useState(
+    () => localStorage.getItem("bizmanager_active_user_id") || ""
+  );
+  const [loginSelectedUserId, setLoginSelectedUserId] = useState(
     () => localStorage.getItem("bizmanager_active_user_id") || ""
   );
 
   const activeUser = useMemo(() => {
-    const found = users.find((u) => String(u.id) === String(activeUserId));
+    const found = activeUsersOnly.find((u) => String(u.id) === String(activeUserId));
     const chosen =
       found ||
-      users.find((u) => u.role === "Admin / Manager" || u.role === "Admin") ||
-      users[0] ||
+      activeUsersOnly.find((u) => u.role === "Admin / Manager" || u.role === "Admin") ||
+      activeUsersOnly[0] ||
       initialUsers[0];
     const isRoleAdmin = chosen.role === "Admin / Manager" || chosen.role === "Admin";
     return {
       ...chosen,
       permissions: chosen.permissions || (isRoleAdmin ? fullPermissions() : standardUserPermissions())
     };
-  }, [users, activeUserId]);
+  }, [activeUsersOnly, activeUserId]);
 
   const flash = useCallback((msg) => {
     setNotice(msg);
@@ -258,7 +269,7 @@ function App() {
 
       const response = await fetch(`${API_BASE}/api/sync/all`, {
         method: "POST",
-        headers: { "Content-Type": "application/json" },
+        headers: getAuthHeaders({ "Content-Type": "application/json" }),
         body: JSON.stringify({
           customers,
           products: safeProducts,
@@ -278,6 +289,11 @@ function App() {
         })
       });
       const result = await response.json();
+      if (response.status === 403 && result.code === "USER_INACTIVE") {
+        setIsUnlocked(false);
+        setPinError(result.message || "Your account is inactive.");
+        throw new Error(result.message || "Account inactive");
+      }
       if (!response.ok || !result.success) {
         throw new Error(result.error || result.message || "Sync failed");
       }
@@ -423,7 +439,11 @@ function App() {
   };
 
   const switchUser = (user) => {
+    if (!isUserActive(user)) {
+      return flash(`${user?.name || "User"} is inactive and cannot log in.`);
+    }
     localStorage.setItem("bizmanager_active_user_id", String(user.id));
+    localStorage.setItem("bizmanager_active_user_client_id", String(user.client_id || user.id));
     setActiveUserId(String(user.id));
     setPage("Dashboard");
     flash(`Switched active session to ${user.name} (${user.role}).`);
@@ -508,17 +528,55 @@ function App() {
     maybeOpenSetup();
   }
 
-  function unlockAdmin(e) {
+  async function unlockAdmin(e) {
     e.preventDefault();
-    if (pinInput === savedPin) {
-      setIsUnlocked(true);
+    const chosen =
+      users.find((u) => String(u.id) === String(loginSelectedUserId)) ||
+      activeUsersOnly[0] ||
+      initialUsers[0];
+
+    if (!isUserActive(chosen)) {
+      setPinError("This account is inactive and cannot log in.");
       setPinInput("");
-      setPinError("");
-      maybeOpenSetup();
-    } else {
+      return;
+    }
+
+    const expectedPin = chosen?.pin ? String(chosen.pin) : savedPin;
+    if (pinInput !== expectedPin) {
       setPinError("Incorrect PIN. Please try again.");
       setPinInput("");
+      return;
     }
+
+    if (navigator.onLine) {
+      try {
+        const res = await fetch(`${API_BASE}/api/users/verify-login`, {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            userId: chosen.id,
+            clientId: chosen.client_id || String(chosen.id),
+            pin: pinInput
+          })
+        });
+        const data = await res.json();
+        if (!res.ok || data.verified === false) {
+          setPinError(data.message || "Account cannot log in.");
+          setPinInput("");
+          return;
+        }
+      } catch {
+        // Offline fallback allowed for active local users
+      }
+    }
+
+    localStorage.setItem("bizmanager_active_user_id", String(chosen.id));
+    localStorage.setItem("bizmanager_active_user_client_id", String(chosen.client_id || chosen.id));
+    setActiveUserId(String(chosen.id));
+    setIsUnlocked(true);
+    setPinInput("");
+    setPinError("");
+    maybeOpenSetup();
   }
 
   function lockAdmin() {
@@ -586,9 +644,27 @@ function App() {
         <form onSubmit={isFirstTime ? setupAdminPin : unlockAdmin} className="lock-card">
           <div className="lock-logo">BM</div>
           <h2 style={{ marginBottom: 6 }}>BizManager</h2>
-          <p className="muted" style={{ marginBottom: 22 }}>
-            {isFirstTime ? "Create your 4-digit Admin PIN" : "Enter your Admin PIN to continue"}
+          <p className="muted" style={{ marginBottom: 16 }}>
+            {isFirstTime ? "Create your 4-digit Admin PIN" : "Select an active user & enter PIN to continue"}
           </p>
+          {!isFirstTime && activeUsersOnly.length > 1 && (
+            <select
+              className="pin-lock-input"
+              style={{ fontSize: 13, letterSpacing: 0, textAlign: "left", padding: "10px 12px" }}
+              value={loginSelectedUserId || String(activeUsersOnly[0]?.id || "")}
+              onChange={(e) => {
+                setLoginSelectedUserId(e.target.value);
+                setPinError("");
+              }}
+              aria-label="Select active user"
+            >
+              {activeUsersOnly.map((u) => (
+                <option key={u.id} value={String(u.id)}>
+                  {u.name} ({u.role})
+                </option>
+              ))}
+            </select>
+          )}
           <input
             type="password"
             inputMode="numeric"
@@ -651,6 +727,7 @@ function App() {
             loanInstallments={loanInstallments}
             users={users}
             activeUser={activeUser}
+            onSwitchUser={switchUser}
             notifications={notifications}
             onMarkNotificationRead={markNotificationRead}
             onMarkAllNotificationsRead={markAllNotificationsRead}
@@ -673,6 +750,7 @@ function App() {
             setPayments={setPayments}
             settings={settings}
             activeUser={activeUser}
+            canDelete={canDelete}
             onLogActivity={logActivity}
             makeId={makeId}
             today={today}
@@ -698,10 +776,16 @@ function App() {
             setCustomers={setCustomers}
             vehicles={vehicles}
             setVehicles={setVehicles}
+            invoices={invoices}
+            setInvoices={setInvoices}
+            payments={payments}
+            setPayments={setPayments}
             settings={settings}
+            activeUser={activeUser}
             canDelete={canDelete}
             onLogActivity={logActivity}
             makeId={makeId}
+            today={today}
             flash={flash}
           />
         );
@@ -717,6 +801,7 @@ function App() {
             setSupplierPayments={setSupplierPayments}
             settings={settings}
             activeUser={activeUser}
+            canDelete={canDelete}
             onLogActivity={logActivity}
             makeId={makeId}
             today={today}
@@ -729,6 +814,7 @@ function App() {
             suppliers={suppliers}
             setSuppliers={setSuppliers}
             purchases={purchases}
+            supplierPayments={supplierPayments}
             settings={settings}
             canDelete={canDelete}
             makeId={makeId}
@@ -803,6 +889,8 @@ function App() {
         return (
           <ReportsView
             products={products}
+            customers={customers}
+            suppliers={suppliers}
             purchases={purchases}
             invoices={invoices}
             payments={payments}
