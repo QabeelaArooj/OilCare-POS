@@ -274,98 +274,34 @@ export function DashboardView({
   return (
     <div className="dashboard-sections">
       {/* Welcome & Quick Actions */}
-      <div className="welcome">
-        <div>
-          <p className="eyebrow">
-            BUSINESS OVERVIEW · {settings?.businessType?.toUpperCase()}
-          </p>
-          <h2>Welcome Back, {activeUser?.name || "Admin"} 👋</h2>
-          <p>
-            Live financial position, cash flow, multi-user activity, and
-            analytics at a glance.
-          </p>
-        </div>
+      <div className="dashboard-actions">
+  <button type="button" className="btn purchase-action" onClick={() => onNavigate("Stock / Inventory")}>
+    {"\u2795"} Add Item
+  </button>
 
-        <div className="dashboard-actions">
-          <button
-            type="button"
-            className="btn purchase-action"
-            onClick={() => onNavigate("Stock / Inventory")}
-          >
-            ＋ Add Item
-          </button>
+  <button type="button" className="btn sale-action" onClick={() => onNavigate("Sales / Billing")}>
+    {"\u{1F4B0}"} Add Sale
+  </button>
 
-          <button
-            type="button"
-            className="btn sale-action"
-            onClick={() => onNavigate("Sales / Billing")}
-          >
-            ＋ Add Sale
-          </button>
+  <button type="button" className="btn primary" onClick={() => onNavigate("Purchases")}>
+    {"\u{1F6D2}"} Add Purchase
+  </button>
 
-          <button
-            type="button"
-            className="btn primary"
-            onClick={() => onNavigate("Purchases")}
-          >
-            ＋ Add Purchase
-          </button>
+  <button type="button" className="btn light" onClick={() => onNavigate("Other Income")}>
+    {"\u{1F4B5}"} Other Income
+  </button>
 
-          <button
-            type="button"
-            className="btn light"
-            onClick={() => onNavigate("Other Income")}
-          >
-            ＋ Other Income
-          </button>
-
-          <button
-            type="button"
-            className="btn outline"
-            onClick={() => onNavigate("Loan Management")}
-          >
-            ＋ Loans
-          </button>
-        </div>
-      </div>
-
-      {/* Active User Switcher */}
-      {activeUsersList.length > 0 && (
-        <div className="dashboard-user-cards">
-          {activeUsersList.map((u) => {
-            const isSelected = String(u.id) === String(activeUser?.id);
-
-            return (
-              <button
-                type="button"
-                key={u.id}
-                className={`dashboard-user-card ${isSelected ? "selected" : ""}`}
-                onClick={() => !isSelected && onSwitchUser(u)}
-              >
-                <span className="dash-user-avatar">
-                  {(u.name || "U").charAt(0).toUpperCase()}
-                </span>
-
-                <div className="dash-user-meta">
-                  <b>{u.name}</b>
-                  <small>{u.role}</small>
-                </div>
-
-                <span className={`dash-user-badge ${isSelected ? "active" : ""}`}>
-                  {isSelected ? "Active" : "Switch"}
-                </span>
-              </button>
-            );
-          })}
-        </div>
-      )}
+  <button type="button" className="btn outline" onClick={() => onNavigate("Loan Management")}>
+    {"\u{1F3E6}"} Loans
+  </button>
+</div>
 
       {/* Five Financial Cards */}
       <div className="stats dashboard-stats five-cards-row">
         <Stat
           label="Payables"
           value={money(snapshot.payables, cur)}
-          icon="↑"
+          icon={"\u2191"}
           tone="purple"
           foot="Owed to suppliers"
           onClick={() => onNavigate("Purchases")}
@@ -374,7 +310,7 @@ export function DashboardView({
         <Stat
           label="Receivables"
           value={money(snapshot.receivables, cur)}
-          icon="↓"
+          icon={"\u2193"}
           tone="blue"
           foot="Owed by customers"
           onClick={() => onNavigate("Accounts")}
@@ -383,16 +319,16 @@ export function DashboardView({
         <Stat
           label="Stock Value"
           value={money(snapshot.stockValue, cur)}
-          icon="▣"
+          icon={"\u25A3"}
           tone="green"
-          foot="Qty × purchase cost"
+          foot="Qty x purchase cost"
           onClick={() => onNavigate("Stock / Inventory")}
         />
 
         <Stat
           label="Cash in Hand"
           value={money(snapshot.cashInHand, cur)}
-          icon="₨"
+          icon={"\u20A8"}
           tone="orange"
           foot="Live available cash"
           onClick={() => onNavigate("Reports")}
@@ -401,7 +337,7 @@ export function DashboardView({
         <Stat
           label="Loans / Liabilities"
           value={money(snapshot.loansLiability, cur)}
-          icon="⚖"
+          icon={"\u2696\uFE0F"}
           tone="red"
           foot="Outstanding loan balance"
           onClick={() => onNavigate("Loan Management")}
@@ -418,7 +354,7 @@ export function DashboardView({
               <h3>Sales Performance Graph ({salesGraphFilter})</h3>
               <p>
                 Independent sales trend excluding historical imported bills
-                · Total: <b>{money(totalSalesSeries, cur)}</b>
+                Â· Total: <b>{money(totalSalesSeries, cur)}</b>
               </p>
             </div>
 
@@ -556,13 +492,12 @@ export function DashboardView({
       <section className="panel">
         <div className="panel-head">
           <div>
-            <h3>
-              🔔 User Activity & Notifications{" "}
+            <h3>{"\u{1F514}"} User Activity & Notifications{" "}
               {unreadCount > 0 && <span className="pill">{unreadCount} Unread</span>}
             </h3>
             <p>
               {isAdmin
-                ? "Real-time activity across all users — click View Details to open the record"
+                ? "Real-time activity across all users -  click View Details to open the record"
                 : "Your recent activity"}
             </p>
           </div>
@@ -623,7 +558,7 @@ export function DashboardView({
       <section className="panel">
         <div className="panel-head">
           <div>
-            <h3>👥 Team & User-Wise Overview</h3>
+            <h3>{"\u{1F465}"} Team & User-Wise Overview</h3>
             <p>Active business users and their roles</p>
           </div>
 
@@ -845,3 +780,6 @@ export function DashboardView({
     </div>
   );
 }
+
+
+

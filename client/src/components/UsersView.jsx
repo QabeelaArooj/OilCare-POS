@@ -1,4 +1,4 @@
-﻿import { useState } from "react";
+import { useState } from "react";
 import {
   fullPermissions,
   PERMISSION_KEYS,
@@ -287,21 +287,21 @@ export function UsersView({
         <Stat
           label="Active Session User"
           value={activeUser?.name || "Admin"}
-          icon="Î“Ã–Ã–"
+          icon={"\u{1F464}"}
           tone="blue"
           foot={`Role: ${activeUser?.role}`}
         />
         <Stat
           label="Pending Approvals"
           value={invoices.filter((i) => i.status === "Pending Approval").length}
-          icon="Î“Ã¹â•–"
+          icon={"\u{1F9FE}"}
           tone="orange"
           foot="Invoices awaiting Admin approval"
         />
         <Stat
           label="Unread Notifications"
           value={notifications.filter((n) => !n.isRead).length}
-          icon="â‰¡Æ’Ã¶Ã¶"
+          icon={"\u{1F514}"}
           tone="purple"
           foot="Multi-user activity alerts"
         />

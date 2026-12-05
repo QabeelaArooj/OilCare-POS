@@ -57,31 +57,28 @@ const initialUsers = [
 
 const NAV_GROUPS = [
   {
-    heading: "WORKSPACE",
     items: [
-      { id: "Dashboard", icon: "Γûª", perm: "dashboard" },
-      { id: "Sales / Billing", icon: "∩╝ï", moduleKey: "sales", perm: "sales" },
-      { id: "Purchases", icon: "Γç⌐", moduleKey: "purchases", perm: "purchases" },
-      { id: "Stock / Inventory", icon: "Γûú", moduleKey: "inventory", perm: "inventory" }
+      { id: "Dashboard", icon: "🏠", perm: "dashboard" },
+      { id: "Sales / Billing", icon: "🧾", moduleKey: "sales", perm: "sales" },
+      { id: "Purchases", icon: "🛒", moduleKey: "purchases", perm: "purchases" },
+      { id: "Stock / Inventory", icon: "📦", moduleKey: "inventory", perm: "inventory" }
     ]
   },
   {
-    heading: "MANAGEMENT",
     items: [
-      { id: "Customers & Vehicles", icon: "ΓÖÖ", moduleKey: "customers", perm: "customers" },
-      { id: "Suppliers", icon: "ΓÖº", moduleKey: "suppliers", perm: "suppliers" },
-      { id: "Accounts", icon: "Γùê", moduleKey: "accounts", perm: "accounts" },
-      { id: "Expenses", icon: "ΓêÆ", moduleKey: "expenses", perm: "expenses" },
-      { id: "Other Income", icon: "Γé¿", moduleKey: "otherIncome", perm: "otherIncome" },
-      { id: "Loan Management", icon: "ΓÜû", moduleKey: "loans", perm: "loans" }
+      { id: "Customers & Vehicles", icon: "👥", moduleKey: "customers", perm: "customers" },
+      { id: "Suppliers", icon: "🚚", moduleKey: "suppliers", perm: "suppliers" },
+      { id: "Accounts", icon: "💰", moduleKey: "accounts", perm: "accounts" },
+      { id: "Expenses", icon: "💸", moduleKey: "expenses", perm: "expenses" },
+      { id: "Other Income", icon: "📈", moduleKey: "otherIncome", perm: "otherIncome" },
+      { id: "Loan Management", icon: "🏦", moduleKey: "loans", perm: "loans" }
     ]
   },
   {
-    heading: "INSIGHTS & ADMIN",
     items: [
-      { id: "Reports", icon: "ΓûÑ", moduleKey: "reports", perm: "reports" },
-      { id: "Users & Approvals", icon: "≡ƒæÑ", perm: "users" },
-      { id: "Settings", icon: "ΓÜÖ", perm: "settings" }
+      { id: "Reports", icon: "📊", moduleKey: "reports", perm: "reports" },
+      { id: "Users & Approvals", icon: "👤", perm: "users" },
+      { id: "Settings", icon: "⚙️", perm: "settings" }
     ]
   }
 ];
@@ -175,6 +172,13 @@ function App() {
 
   const isUserActive = (u) =>
     u && u.is_active !== false && String(u.status || "Active").toLowerCase() !== "inactive";
+
+  const isAdminRole = (u) =>
+    u && (
+      u.role === "Admin / Manager" ||
+      u.role === "Admin" ||
+      Boolean(u.permissions?.users)
+    );
 
   const activeUsersOnly = useMemo(
     () => users.filter((u) => isUserActive(u)),
@@ -462,7 +466,7 @@ function App() {
     localStorage.setItem("bizmanager_active_user_id", String(user.id));
     localStorage.setItem("bizmanager_active_user_client_id", String(user.client_id || user.id));
     setActiveUserId(String(user.id));
-    setLoginUserId(String(user.id));
+    setLoginSelectedUserId(String(user.id));
     setPage("Dashboard");
     flash(`Switched active session to ${user.name} (${user.role}).`);
   };
@@ -658,7 +662,7 @@ function App() {
   if (!isUnlocked || inactiveSessionBlocked) {
     const isFirstTime = !savedPin;
     const defaultLoginUser =
-      users.find((u) => String(u.id) === String(loginUserId || activeUserId)) ||
+      users.find((u) => String(u.id) === String(loginSelectedUserId || activeUserId)) ||
       users.find((u) => isUserActive(u) && isAdminRole(u)) ||
       users[0];
     const displayPinError =
@@ -1038,7 +1042,7 @@ function App() {
             title="More account options"
             onClick={() => openProfileMenu("sidebar")}
           >
-            ΓÇóΓÇóΓÇó
+            ⋮
           </button>
           {menuOpen && menuAnchor === "sidebar" && (
             <div className="profile-dropdown sidebar-dropdown">
@@ -1087,19 +1091,19 @@ function App() {
                   : `Offline (${syncStatus.pendingCount} queued)`}
             </button>
 
-            <span className="today-label">Today ┬╖ {today}</span>
+            <span className="today-label">Today  -  {today}</span>
 
             {/* Notification Bell */}
             <div className="top-user-wrap">
               <button
-                type="button"
-                className="icon-button notif-btn"
-                title="Activity Notifications"
-                onClick={() => setNotifPopoverOpen((o) => !o)}
-              >
-                ≡ƒöö
-                {unreadNotifCount > 0 && <span className="notif-badge">{unreadNotifCount}</span>}
-              </button>
+  type="button"
+  className="icon-button notif-btn"
+  title="Activity Notifications"
+  onClick={() => setNotifPopoverOpen((o) => !o)}
+>
+  {"\u{1F514}"}
+  {unreadNotifCount > 0 && <span className="notif-badge">{unreadNotifCount}</span>}
+</button>
               {notifPopoverOpen && (
                 <div className="notif-popover">
                   <div className="notif-popover-head">
@@ -1125,45 +1129,15 @@ function App() {
                           }}
                         >
                           <div>
-                            <b>{n.userName}</b> ┬╖ {n.activityType}
+                            <b>{n.userName}</b>  -  {n.activityType}
                           </div>
                           <small>
-                            {n.recordNumber} {n.amount > 0 ? `┬╖ ${money(n.amount, settings.currency)}` : ""}
+                            {n.recordNumber} {n.amount > 0 ? ` -  ${money(n.amount, settings.currency)}` : ""}
                           </small>
                         </button>
                       ))
                     )}
                   </div>
-                </div>
-              )}
-            </div>
-
-            <div className="top-user-wrap">
-              <button
-                type="button"
-                className="top-user-pill profile-trigger"
-                title="Open profile menu"
-                onClick={() => openProfileMenu("top")}
-              >
-                <span className="top-user">{userInitial}</span>
-                <span className="top-user-name">{activeUser?.name}</span>
-              </button>
-              {menuOpen && menuAnchor === "top" && (
-                <div className="profile-dropdown top-dropdown">
-                  <button type="button" onClick={openMyProfile}>My Profile</button>
-                  <button type="button" onClick={() => { setMenuOpen(false); setSettingsTab("business"); setPage("Settings"); }}>
-                    Account & Settings
-                  </button>
-                  <button type="button" onClick={() => { setMenuOpen(false); setPage("Users & Approvals"); }}>
-                    Switch User
-                  </button>
-                  <button type="button" onClick={() => { setMenuOpen(false); setChangePinOpen(true); }}>
-                    Change PIN
-                  </button>
-                  <div className="profile-menu-divider" />
-                  <button type="button" className="logout-option" onClick={lockAdmin}>
-                    Lock / Logout
-                  </button>
                 </div>
               )}
             </div>
@@ -1174,11 +1148,11 @@ function App() {
           <div className="page-heading">
             <div>
               <h1>{pageTitle}</h1>
-              <p>{settings.businessName} ┬╖ {settings.businessType}</p>
+              <p>{settings.businessName}  -  {settings.businessType}</p>
             </div>
             {page !== "Dashboard" && (
               <button type="button" className="btn light small" onClick={() => setPage("Dashboard")}>
-                ΓåÉ Back to Dashboard
+                ← Back to Dashboard
               </button>
             )}
           </div>
@@ -1187,9 +1161,9 @@ function App() {
           {renderPageContent()}
 
           <footer>
-            BizManager ΓÇô All-in-One Business Management System
+            BizManager (c) All-in-One Business Management System
             <span>
-              Offline IndexedDB active ┬╖ {syncStatus.lastSyncAt ? `Last synced: ${new Date(syncStatus.lastSyncAt).toLocaleTimeString()}` : "Local mode"}
+              Offline IndexedDB active  -  {syncStatus.lastSyncAt ? `Last synced: ${new Date(syncStatus.lastSyncAt).toLocaleTimeString()}` : "Local mode"}
             </span>
           </footer>
         </div>
@@ -1299,3 +1273,6 @@ function App() {
 }
 
 export default App;
+
+
+
