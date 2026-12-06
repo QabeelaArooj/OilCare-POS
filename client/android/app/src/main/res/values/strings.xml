@@ -1,0 +1,7 @@
+<?xml version='1.0' encoding='utf-8'?>
+<resources>
+    <string name="app_name">OilCare POS</string>
+    <string name="title_activity_main">OilCare POS</string>
+    <string name="package_name">com.oilcare.pos</string>
+    <string name="custom_url_scheme">com.oilcare.pos</string>
+</resources>
