@@ -81,6 +81,7 @@ export function Status({ value }) {
     v === "Approved" ||
     v === "Active" ||
     v === "In Stock" ||
+    v === "Clear" ||
     v === "Delivered"
       ? "good"
       : v === "Rejected" ||

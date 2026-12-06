@@ -2,6 +2,16 @@ import { money, number } from "./finance.js";
 
 export const API_BASE = import.meta.env?.VITE_API_URL || "http://localhost:5000";
 
+export function getAuthHeaders(extra = {}) {
+  const activeId = typeof localStorage !== "undefined" ? localStorage.getItem("bizmanager_active_user_id") || "" : "";
+  const activeClientId = typeof localStorage !== "undefined" ? localStorage.getItem("bizmanager_active_user_client_id") || "" : "";
+  return {
+    ...(activeId ? { "x-user-id": activeId } : {}),
+    ...(activeClientId ? { "x-user-client-id": activeClientId } : {}),
+    ...extra
+  };
+}
+
 /**
  * Normalize phone number for WhatsApp wa.me links (handles Pakistan 03xx -> 923xx cleanly).
  */
@@ -104,7 +114,7 @@ export async function sendSmsInvoice(invoice, settings) {
   try {
     const res = await fetch(`${API_BASE}/api/sms/send`, {
       method: "POST",
-      headers: { "Content-Type": "application/json" },
+      headers: getAuthHeaders({ "Content-Type": "application/json" }),
       body: JSON.stringify({
         to: phone,
         message: text,

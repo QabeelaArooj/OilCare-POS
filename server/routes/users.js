@@ -1,30 +1,13 @@
 const express = require("express");
 const router = express.Router();
 const pool = require("../db");
+const { isUserActive, isUserAdmin, requireActiveUser, requirePermission } = require("../middleware/auth");
 
-const USER_FIELDS = `id, client_id, name, email, role,
-  CASE WHEN is_active = false OR LOWER(COALESCE(status, 'Active')) = 'inactive' THEN 'Inactive' ELSE 'Active' END AS status,
-  (CASE WHEN is_active = false OR LOWER(COALESCE(status, 'Active')) = 'inactive' THEN false ELSE true END) AS is_active,
-  pin, permissions, created_at,
-  to_char(updated_at, 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS updated_at`;
-
-const parseIsoOrNow = (val) => {
-  if (val) {
-    const ms = Date.parse(val);
-    if (Number.isFinite(ms)) return new Date(ms).toISOString();
-  }
-  return new Date().toISOString();
-};
-
-const nullIfEmpty = (val) => {
-  if (val === undefined || val === null) return null;
-  const s = String(val).trim();
-  return s ? s : null;
-};
-
-router.get("/", async (req, res) => {
+router.get("/", requireActiveUser, async (req, res) => {
   try {
-    const result = await pool.query(`SELECT ${USER_FIELDS} FROM users ORDER BY id ASC`);
+    const result = await pool.query(
+      "SELECT id, client_id, name, username, email, role, status, is_active, permissions, created_at, updated_at FROM users ORDER BY id ASC"
+    );
     res.json(result.rows);
   } catch (error) {
     console.error("Get users error:", error.message);
@@ -32,64 +15,112 @@ router.get("/", async (req, res) => {
   }
 });
 
-router.post("/", async (req, res) => {
+// Verify user login / switch eligibility (blocks inactive users on backend)
+router.post("/verify-login", async (req, res) => {
+  try {
+    const { userId, clientId, pin } = req.body || {};
+    let result;
+    if (clientId) {
+      result = await pool.query(
+        "SELECT id, client_id, name, username, email, role, status, is_active, pin, permissions FROM users WHERE client_id = $1 LIMIT 1",
+        [String(clientId)]
+      );
+    } else if (/^\d+$/.test(String(userId || ""))) {
+      result = await pool.query(
+        "SELECT id, client_id, name, username, email, role, status, is_active, pin, permissions FROM users WHERE id = $1 LIMIT 1",
+        [Number(userId)]
+      );
+    }
+
+    if (!result || result.rows.length === 0) {
+      return res.json({ success: true, verified: true, offlineFallback: true });
+    }
+
+    const user = result.rows[0];
+    if (!isUserActive(user)) {
+      return res.status(403).json({
+        success: false,
+        verified: false,
+        code: "USER_INACTIVE",
+        message: "This account is inactive and cannot log in."
+      });
+    }
+
+    if (user.pin && pin !== undefined && String(pin) !== String(user.pin)) {
+      return res.status(401).json({
+        success: false,
+        verified: false,
+        message: "Incorrect PIN for selected user."
+      });
+    }
+
+    const { pin: _omitPin, ...safeUser } = user;
+    res.json({ success: true, verified: true, user: safeUser });
+  } catch (error) {
+    console.error("Verify login error:", error.message);
+    res.status(500).json({ success: false, message: "Login verification failed" });
+  }
+});
+
+// Create user (enforces unique email/username and admin permission)
+router.post("/", requirePermission("users"), async (req, res) => {
   try {
     const u = req.body || {};
     const name = String(u.name || "").trim();
     if (!name) {
-      return res.status(400).json({ success: false, message: "User name is required" });
+      return res.status(400).json({ success: false, message: "User full name is required" });
     }
 
-    const clientId = String(u.client_id || u.id || `user-${Date.now()}`);
-    const emailVal = nullIfEmpty(u.email);
-    const pinVal = nullIfEmpty(u.pin);
-    if (pinVal && !/^\d{4}$/.test(pinVal)) {
-      return res.status(400).json({ success: false, message: "PIN must be 4 digits" });
-    }
+    const clientId = String(u.client_id || u.id || `user-${Date.now()}`).trim();
+    const emailVal = u.email && String(u.email).trim() ? String(u.email).trim().toLowerCase() : null;
+    const usernameVal = u.username && String(u.username).trim() ? String(u.username).trim() : null;
+    const statusVal = u.status === "Inactive" ? "Inactive" : "Active";
 
-    const isPrimary = clientId === "user-1";
-    const isActive = isPrimary
-      ? true
-      : u.is_active !== false && String(u.status || "Active").toLowerCase() !== "inactive";
-    const statusVal = isActive ? "Active" : "Inactive";
-    const updatedAtIso = parseIsoOrNow(u.updatedAt || u.updated_at);
-
-    // Check duplicate email belonging to a different user
     if (emailVal) {
       const dupEmail = await pool.query(
-        "SELECT id, client_id FROM users WHERE LOWER(email) = LOWER($1) AND COALESCE(client_id, id::text) <> $2 LIMIT 1",
+        "SELECT client_id FROM users WHERE LOWER(email) = LOWER($1) AND COALESCE(client_id, '') <> $2 LIMIT 1",
         [emailVal, clientId]
       );
       if (dupEmail.rows.length > 0) {
-        return res.status(409).json({ success: false, message: "Email is already assigned to another user" });
+        return res.status(409).json({ success: false, message: "A user with this email already exists." });
+      }
+    }
+
+    if (usernameVal) {
+      const dupUsername = await pool.query(
+        "SELECT client_id FROM users WHERE LOWER(username) = LOWER($1) AND COALESCE(client_id, '') <> $2 LIMIT 1",
+        [usernameVal, clientId]
+      );
+      if (dupUsername.rows.length > 0) {
+        return res.status(409).json({ success: false, message: "This username is already taken." });
       }
     }
 
     const result = await pool.query(
       `INSERT INTO users (
-        client_id, name, email, role, status, is_active, pin, permissions, updated_at
-      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8::jsonb, ($9::timestamptz AT TIME ZONE 'UTC'))
+        client_id, name, username, email, role, status, is_active, pin, permissions, updated_at
+      ) VALUES ($1, $2, $3, $4, $5, $6, $7, $8, $9::jsonb, CURRENT_TIMESTAMP)
       ON CONFLICT (client_id) WHERE client_id IS NOT NULL DO UPDATE SET
         name = EXCLUDED.name,
+        username = EXCLUDED.username,
         email = EXCLUDED.email,
         role = EXCLUDED.role,
         status = EXCLUDED.status,
         is_active = EXCLUDED.is_active,
-        pin = EXCLUDED.pin,
+        pin = COALESCE(EXCLUDED.pin, users.pin),
         permissions = EXCLUDED.permissions,
-        updated_at = EXCLUDED.updated_at
-      WHERE users.updated_at IS NULL OR EXCLUDED.updated_at >= users.updated_at
-      RETURNING ${USER_FIELDS}`,
+        updated_at = CURRENT_TIMESTAMP
+      RETURNING id, client_id, name, username, email, role, status, is_active, permissions`,
       [
         clientId,
         name,
+        usernameVal,
         emailVal,
         u.role || "User 1",
         statusVal,
-        isActive,
-        pinVal,
-        JSON.stringify(u.permissions || {}),
-        updatedAtIso
+        statusVal === "Active",
+        u.pin ? String(u.pin).trim() : null,
+        JSON.stringify(u.permissions || {})
       ]
     );
 
@@ -101,47 +132,143 @@ router.post("/", async (req, res) => {
     res.status(201).json({ success: true, user: result.rows[0] });
   } catch (error) {
     console.error("Save user error:", error.message);
-    res.status(500).json({ success: false, message: "Failed to save user" });
+    res.status(500).json({ success: false, message: "Failed to save user", error: error.message });
   }
 });
 
-router.patch("/:clientId/status", async (req, res) => {
+// Edit user (preserves id & client_id, checks duplicates, protects primary Admin)
+router.put("/:clientId", requirePermission("users"), async (req, res) => {
   try {
     const clientId = String(req.params.clientId || "").trim();
-    if (!clientId) {
-      return res.status(400).json({ success: false, message: "User ID is required" });
-    }
-    if (clientId === "user-1") {
-      return res.status(403).json({ success: false, message: "Primary Admin account cannot be deactivated" });
+    const u = req.body || {};
+    const name = String(u.name || "").trim();
+    if (!name) {
+      return res.status(400).json({ success: false, message: "User name is required" });
     }
 
-    const nextActive =
-      req.body?.is_active !== false && String(req.body?.status || "Active").toLowerCase() !== "inactive";
-    const statusVal = nextActive ? "Active" : "Inactive";
-    const updatedAtIso = parseIsoOrNow(req.body?.updatedAt || req.body?.updated_at);
+    const existing = await pool.query(
+      "SELECT id, client_id, role, status, is_active FROM users WHERE client_id = $1 OR id::text = $1 LIMIT 1",
+      [clientId]
+    );
+    if (!existing.rows.length) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+    const target = existing.rows[0];
+    const isPrimaryAdmin = target.client_id === "user-1" || target.id === 1;
+    const statusVal = u.status === "Inactive" ? "Inactive" : "Active";
+
+    if (isPrimaryAdmin && statusVal === "Inactive") {
+      return res.status(400).json({
+        success: false,
+        message: "Primary Admin account cannot be deactivated."
+      });
+    }
+
+    const emailVal = u.email && String(u.email).trim() ? String(u.email).trim().toLowerCase() : null;
+    const usernameVal = u.username && String(u.username).trim() ? String(u.username).trim() : null;
+
+    if (emailVal) {
+      const dupEmail = await pool.query(
+        "SELECT id FROM users WHERE LOWER(email) = LOWER($1) AND id <> $2 LIMIT 1",
+        [emailVal, target.id]
+      );
+      if (dupEmail.rows.length) {
+        return res.status(409).json({ success: false, message: "Email already belongs to another user." });
+      }
+    }
+    if (usernameVal) {
+      const dupUsername = await pool.query(
+        "SELECT id FROM users WHERE LOWER(username) = LOWER($1) AND id <> $2 LIMIT 1",
+        [usernameVal, target.id]
+      );
+      if (dupUsername.rows.length) {
+        return res.status(409).json({ success: false, message: "Username already belongs to another user." });
+      }
+    }
+
+    const updated = await pool.query(
+      `UPDATE users
+       SET name = $1,
+           username = $2,
+           email = $3,
+           role = $4,
+           status = $5,
+           is_active = $6,
+           permissions = $7::jsonb,
+           updated_at = CURRENT_TIMESTAMP
+       WHERE id = $8
+       RETURNING id, client_id, name, username, email, role, status, is_active, permissions`,
+      [
+        name,
+        usernameVal,
+        emailVal,
+        u.role || target.role,
+        statusVal,
+        statusVal === "Active",
+        JSON.stringify(u.permissions || {}),
+        target.id
+      ]
+    );
+
+    res.json({ success: true, user: updated.rows[0] });
+  } catch (error) {
+    console.error("Update user error:", error.message);
+    res.status(500).json({ success: false, message: "Failed to update user" });
+  }
+});
+
+// Toggle Active / Inactive status with Primary Admin protection
+router.patch("/:clientId/status", requirePermission("users"), async (req, res) => {
+  try {
+    const clientId = String(req.params.clientId || "").trim();
+    const nextStatus = req.body?.status === "Inactive" ? "Inactive" : "Active";
+
+    const existing = await pool.query(
+      "SELECT id, client_id, role, status, is_active FROM users WHERE client_id = $1 OR id::text = $1 LIMIT 1",
+      [clientId]
+    );
+    if (!existing.rows.length) {
+      return res.status(404).json({ success: false, message: "User not found" });
+    }
+
+    const target = existing.rows[0];
+    const isPrimaryAdmin = target.client_id === "user-1" || target.id === 1;
+    if (isPrimaryAdmin && nextStatus === "Inactive") {
+      return res.status(400).json({
+        success: false,
+        message: "Primary Admin account is protected and cannot be deactivated."
+      });
+    }
+
+    if (isUserAdmin(target) && nextStatus === "Inactive") {
+      const otherActiveAdmins = await pool.query(
+        "SELECT id FROM users WHERE id <> $1 AND is_active = TRUE AND LOWER(role) IN ('admin', 'admin / manager')",
+        [target.id]
+      );
+      if (otherActiveAdmins.rows.length === 0) {
+        return res.status(400).json({
+          success: false,
+          message: "Cannot deactivate the only active Admin account."
+        });
+      }
+    }
 
     const result = await pool.query(
       `UPDATE users
-       SET status = $1,
-           is_active = $2,
-           updated_at = ($3::timestamptz AT TIME ZONE 'UTC')
-       WHERE (client_id = $4 OR id::text = $4)
-         AND (updated_at IS NULL OR ($3::timestamptz AT TIME ZONE 'UTC') >= updated_at)
-       RETURNING ${USER_FIELDS}`,
-      [statusVal, nextActive, updatedAtIso, clientId]
+       SET status = $1, is_active = $2, updated_at = CURRENT_TIMESTAMP
+       WHERE id = $3
+       RETURNING id, client_id, name, username, email, role, status, is_active, permissions`,
+      [nextStatus, nextStatus === "Active", target.id]
     );
 
-    if (result.rows.length === 0) {
-      return res.status(404).json({ success: false, message: "User not found or newer cloud update exists" });
-    }
     res.json({ success: true, user: result.rows[0] });
   } catch (error) {
-    console.error("Update user status error:", error.message);
-    res.status(500).json({ success: false, message: "Failed to update user status" });
+    console.error("Status change error:", error.message);
+    res.status(500).json({ success: false, message: "Failed to change user status" });
   }
 });
 
-router.get("/notifications", async (req, res) => {
+router.get("/notifications", requireActiveUser, async (req, res) => {
   try {
     const result = await pool.query(
       "SELECT * FROM activity_notifications ORDER BY created_at DESC LIMIT 200"
